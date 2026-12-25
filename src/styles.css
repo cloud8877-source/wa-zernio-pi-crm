@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+:root {
+  --wa-forest: #075e54;
+  --wa-forest-dark: #042f2a;
+  --wa-forest-mid: #063f38;
+  --wa-emerald: #00a884;
+  --wa-emerald-dark: #008f70;
+  --wa-mint: #7ef2d4;
+  --wa-canvas: #efeae2;
+  --wa-outgoing: #d9fdd3;
+  --wa-incoming: #ffffff;
+  --surface-page: #f4f7f5;
+  --surface-card: #ffffff;
+  --border-subtle: #e2e8e4;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --focus-ring: #00a884;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background-color: var(--surface-page);
+    color: var(--text-primary);
+    overscroll-behavior: none;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--surface-page);
+    overscroll-behavior: none;
+    font-family:
+      "Inter",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  input,
+  select,
+  textarea {
+    accent-color: var(--wa-emerald);
+  }
+}
+
+/* Visually hidden utility (accessible to screen readers; reveals on focus for skip links) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Executive elevated card surface */
+.saas-card {
+  background-color: var(--surface-card);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 1px 2px rgba(4, 47, 42, 0.04),
+    0 6px 18px -12px rgba(4, 47, 42, 0.14);
+}
+
+/* Subtle WhatsApp-inspired chat canvas texture */
+.wa-chat-canvas {
+  background-color: var(--wa-canvas);
+  background-image: radial-gradient(rgba(7, 94, 84, 0.07) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+/* Mobile navigation modal dialog reset */
+dialog.nav-drawer-dialog {
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+dialog.nav-drawer-dialog::backdrop {
+  background: rgba(4, 24, 21, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+/* Tasteful thin scrollbars for fixed-viewport panes */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(15, 118, 110, 0.28) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: rgba(15, 118, 110, 0.25);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(15, 118, 110, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

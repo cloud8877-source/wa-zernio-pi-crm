@@ -1,0 +1,54 @@
+{
+  "name": "wa-zernio-pi-crm",
+  "private": true,
+  "description": "Open-source WhatsApp AI Auto-Reply, Knowledge Base, Basic CRM & MCP Setup Wizard on Cloudflare Workers, Zernio, and Pi SDK",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cloud8877-source/wa-zernio-pi-crm.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply wa-crm-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply wa-crm-db --remote",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "~1.11.0",
+    "@earendil-works/pi-ai": "~1.11.0",
+    "@earendil-works/pi-durable": "~1.11.0",
+    "@earendil-works/pi-schema": "~1.11.0",
+    "@earendil-works/pi-telemetry": "~1.11.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tanstack/react-router": "^1.170.0",
+    "@tanstack/react-start": "^1.170.0",
+    "@zernio/node": "^0.4.395",
+    "agents": "^0.38.1",
+    "drizzle-orm": "^0.44.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.3.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.3",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "drizzle-kit": "^0.31.0",
+    "typescript": "^5.8.3",
+    "vite": "^8.0.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.45.0"
+  }
+}

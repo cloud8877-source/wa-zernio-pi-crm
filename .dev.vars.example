@@ -1,0 +1,9 @@
+ZERNIO_API_KEY=zrn_replace_me
+ZERNIO_DEFAULT_ACCOUNT_ID=acc_replace_me
+ZERNIO_WEBHOOK_SECRET=whsec_replace_me
+OPENCODE_API_KEY=oc_sk_replace_me
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+GEMINI_API_KEY=
+ADMIN_PASSCODE=change-me
+PUBLIC_APP_URL=http://localhost:5173
