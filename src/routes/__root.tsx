@@ -6,7 +6,7 @@ import {
   Scripts,
   useRouter,
 } from "@tanstack/react-router";
-import { AlertCircle, Eye, EyeOff, Lock, MessageSquare, ShieldCheck } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Lock, MessageSquare } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { getReplyStatus, type ReplyStatus } from "../lib/reply-status";
@@ -34,7 +34,6 @@ export const Route = createRootRoute({
     const session = await getAuthSessionFn();
     return {
       authenticated: session.authenticated,
-      usingDevFallback: session.usingDevFallback,
     };
   },
   loader: async ({ context }) => {
@@ -49,7 +48,6 @@ export const Route = createRootRoute({
     }
     return {
       authenticated: context.authenticated,
-      usingDevFallback: context.usingDevFallback,
       replyStatus,
     };
   },
@@ -73,7 +71,7 @@ function RootShell({ children }: { children: ReactNode }) {
 }
 
 function RootLayout() {
-  const { authenticated, usingDevFallback, replyStatus } = Route.useLoaderData();
+  const { authenticated, replyStatus } = Route.useLoaderData();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -90,7 +88,6 @@ function RootLayout() {
   if (!authenticated) {
     return (
       <AdminPasscodeSignIn
-        usingDevFallback={usingDevFallback}
         onSuccess={() => router.invalidate()}
       />
     );
@@ -110,7 +107,6 @@ function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
   if (message.toLowerCase().includes("unauthorized")) {
     return (
       <AdminPasscodeSignIn
-        usingDevFallback={false}
         onSuccess={async () => {
           reset();
           await router.invalidate();
@@ -151,10 +147,8 @@ function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
 }
 
 function AdminPasscodeSignIn({
-  usingDevFallback,
   onSuccess,
 }: {
-  usingDevFallback: boolean;
   onSuccess: () => Promise<void> | void;
 }) {
   const [passcode, setPasscode] = useState("");
@@ -208,55 +202,6 @@ function AdminPasscodeSignIn({
             replies on.
           </p>
         </div>
-
-        {usingDevFallback && (
-          <div
-            role="note"
-            className="mt-5 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900"
-          >
-            <div className="flex items-start gap-2.5">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-              <div>
-                <p className="font-semibold">Local development mode</p>
-                <p className="mt-0.5 text-amber-800">
-                  <code className="rounded bg-amber-100 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code>{" "}
-                  is not set. Use{" "}
-                  <code className="rounded bg-amber-100 px-1 py-0.5 font-mono font-semibold">
-                    dev-passcode
-                  </code>{" "}
-                  for local testing.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={async () => {
-                setSubmitting(true);
-                setError(null);
-                try {
-                  const result = await loginWithPasscodeFn({
-                    data: { passcode: "dev-passcode" },
-                  });
-                  if (!result.ok) {
-                    setError(result.error || "Invalid passcode");
-                    return;
-                  }
-                  await onSuccess();
-                } catch (err) {
-                  setError(
-                    err instanceof Error ? err.message : "Sign-in failed. Please try again.",
-                  );
-                } finally {
-                  setSubmitting(false);
-                }
-              }}
-              className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-amber-700 disabled:opacity-60"
-            >
-              Sign in locally
-            </button>
-          </div>
-        )}
 
         <form method="post" onSubmit={handleSubmit} className="mt-6 space-y-5" noValidate>
           <div className="space-y-1.5">

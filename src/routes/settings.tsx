@@ -33,8 +33,9 @@ import {
   modelOptionsWithCurrent,
 } from "../lib/ai-providers";
 import { formatWhen } from "../lib/onboarding";
-import { describeAccount, parseTestPhones } from "../lib/phone";
+import { connectedNumberName, describeAccount, parseTestPhones } from "../lib/phone";
 import { getEffectiveMode, type ReplyMode } from "../lib/reply-status";
+import { describeWebhookHealth } from "../lib/webhook-health";
 import {
   checkZernioWebhookHealthFn,
   connectZernioNumberFn,
@@ -53,7 +54,7 @@ import type {
   CredentialsStatusSnapshot,
   SecretKeyName,
 } from "../server/settings-crypto";
-import type { ZernioAccount, ZernioWebhookHealth } from "../server/zernio/client";
+import type { ZernioAccount } from "../server/zernio/client";
 
 type SettingsTab = "whatsapp" | "ai" | "behavior" | "security";
 
@@ -217,7 +218,7 @@ function SettingsHubContent({
   const [loadingNumbers, setLoadingNumbers] = useState(false);
   const [numbers, setNumbers] = useState<ZernioAccount[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState(
-    hub.credentials.defaultAccountId ?? "",
+    setup.whatsappConnected ? (hub.credentials.defaultAccountId ?? "") : "",
   );
   const [selectedAccountName, setSelectedAccountName] = useState(
     hub.credentials.defaultAccountName ?? "",
@@ -444,43 +445,6 @@ function SettingsHubContent({
     }
   }
 
-  function describeHealthBanner(health: ZernioWebhookHealth, url: string) {
-    if (health.isOfflineDemo) {
-      return {
-        kind: "warn" as const,
-        title: "Sample mode: nothing is connected",
-        detail: `Using a placeholder Zernio key — no live network calls are made. Paste your real Zernio API key above to connect ${url} for real WhatsApp messages.`,
-      };
-    }
-    if (!health.ok) {
-      return {
-        kind: "error" as const,
-        title: "Could not verify webhook health",
-        detail: health.error || "Zernio could not be reached. Check your API key.",
-      };
-    }
-    if (!health.found) {
-      return {
-        kind: "warn" as const,
-        title: "Webhook not registered on Zernio yet",
-        detail: `No Zernio webhook points to ${url}. Click 1-Click Auto-Connect Webhook to create it automatically.`,
-      };
-    }
-    if (!health.active || health.accountFilterOk === false) {
-      return {
-        kind: "warn" as const,
-        title: "Webhook needs repair",
-        detail:
-          "A webhook was found, but it is inactive or not listening to your selected WhatsApp number. Click 1-Click Auto-Connect to repair it.",
-      };
-    }
-    return {
-      kind: "success" as const,
-      title: "Connection verified by Zernio",
-      detail: `Listening at ${url}${health.failureCount ? ` (${health.failureCount} recent failure(s))` : " (0 failures)"}.`,
-    };
-  }
-
   async function handleConnectWebhook() {
     if (!selectedAccountId.trim()) {
       setWebhookStatusBanner({
@@ -510,7 +474,10 @@ function SettingsHubContent({
           detail: res.error || "Zernio rejected the webhook registration.",
         });
       } else {
-        setWebhookStatusBanner(describeHealthBanner(res.webhookHealth, res.webhookUrl));
+        const checked = await checkZernioWebhookHealthFn({ data: {} });
+        setWebhookStatusBanner(
+          describeWebhookHealth(checked, checked.verified, checked.webhookUrl),
+        );
       }
       const refreshed = await getSettingsHubFn();
       setCredentials(refreshed.credentials);
@@ -534,7 +501,8 @@ function SettingsHubContent({
         data: { publicBaseUrl: publicBaseUrlInput.trim() || undefined },
       });
       setWebhookUrl(health.webhookUrl);
-      setWebhookStatusBanner(describeHealthBanner(health, health.webhookUrl));
+      setWebhookStatusBanner(describeWebhookHealth(health, health.verified, health.webhookUrl));
+      await router.invalidate();
     } catch (err) {
       setWebhookStatusBanner({
         kind: "error",
@@ -876,7 +844,7 @@ function SettingsHubContent({
                   <h3 className="text-xs font-bold tracking-wide text-slate-700 uppercase">
                     2. Pick WhatsApp Business Number
                   </h3>
-                  {credentials.defaultAccountId && (
+                  {setup.whatsappConnected && (
                     <span className="truncate text-[11px] text-slate-500">
                       Default:{" "}
                       <strong className="font-semibold text-slate-800">
@@ -1018,8 +986,8 @@ function SettingsHubContent({
               items={[
                 {
                   label: "Saved number",
-                  value: credentials.defaultAccountName || credentials.defaultAccountId || "None",
-                  ok: Boolean(credentials.defaultAccountId),
+                  value: connectedNumberName(setup.whatsappConnected, credentials) ?? "None",
+                  ok: setup.whatsappConnected,
                 },
                 {
                   label: "Connection verified",
@@ -1325,7 +1293,7 @@ function SettingsHubContent({
           <FactList
             items={[
               {
-                label: "Last verified answer from the main model",
+                label: "Main model verified by a WhatsApp test",
                 value: formatWhen(setup.aiVerifiedAt, loadedAt),
                 ok: setup.aiReady,
               },
@@ -1883,13 +1851,7 @@ function SettingsHubContent({
           {/* Right: Admin Passcode & Production Security Card */}
           <section className="saas-card min-w-0 space-y-3.5 rounded-2xl p-4 sm:p-5">
             <div className="flex items-start gap-2.5">
-              <span
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                  hub.usingDevPasscode
-                    ? "bg-amber-50 text-amber-700"
-                    : "bg-emerald-50 text-[#075e54]"
-                }`}
-              >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#075e54]">
                 <Lock className="h-4 w-4" aria-hidden="true" />
               </span>
               <div className="min-w-0">
@@ -1897,14 +1859,8 @@ function SettingsHubContent({
                   <h2 className="text-sm font-bold text-slate-900">
                     Admin Passcode &amp; Encryption Security
                   </h2>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
-                      hub.usingDevPasscode
-                        ? "bg-amber-50 text-amber-800 ring-amber-300"
-                        : "bg-emerald-50 text-[#075e54] ring-emerald-300"
-                    }`}
-                  >
-                    {hub.usingDevPasscode ? "Local passcode in use" : "Passcode Protected"}
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-300">
+                    Passcode Protected
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
@@ -1918,18 +1874,15 @@ function SettingsHubContent({
 
             <div
               role="note"
-              className={`rounded-xl border p-3.5 text-xs leading-relaxed ${
-                hub.usingDevPasscode
-                  ? "border-amber-200 bg-amber-50 text-amber-950"
-                  : "border-slate-200 bg-slate-50 text-slate-700"
-              }`}
+              className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700"
             >
               <p className="font-semibold">About your passcode</p>
               <p className="mt-1">
-                A deployed app refuses every sign-in until{" "}
-                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code> is
-                set in Cloudflare. The shared local passcode works only on your own computer. If you
-                change the passcode, paste your saved keys again, because it also encrypts them.
+                Sign-in works only while{" "}
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code> and{" "}
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">PUBLIC_APP_URL</code> are
+                both set for this app. If you change the passcode, paste your saved keys again and
+                create a new assistant token, because the passcode also encrypts them.
               </p>
             </div>
           </section>

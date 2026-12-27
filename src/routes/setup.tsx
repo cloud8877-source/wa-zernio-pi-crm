@@ -10,10 +10,11 @@ import type { StepProps } from "../components/setup/types";
 import { Disclosure, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT_LINK } from "../components/setup/ui";
 import { WhatsAppStep } from "../components/setup/WhatsAppStep";
 import { StartChoices } from "../components/StartChoices";
-import { SERVICE_COSTS } from "../lib/ai-providers";
+import { isModelConfigured, SERVICE_COSTS } from "../lib/ai-providers";
 import {
   getNextStep,
   getSetupProgress,
+  getStepAfterSkip,
   getStepDone,
   parseSetupStep,
   SETUP_STEPS,
@@ -57,11 +58,16 @@ function SetupPage() {
   const router = useRouter();
   if (!data) return null;
 
-  const { overview } = data;
-  if (!step) return <SetupStart overview={overview} />;
+  const { overview, hub } = data;
+  const progress = {
+    ...overview,
+    aiConfigured: isModelConfigured(overview.profile.primaryProvider, hub),
+  };
+  if (!step) return <SetupStart overview={progress} />;
 
-  const next = getNextStep(overview, step);
-  const done = getStepDone(overview);
+  const done = getStepDone(progress);
+  const canMoveOn = step === "demo" || done[step];
+  const next = canMoveOn ? getNextStep(progress, step) : getStepAfterSkip(progress, step);
   const index = SETUP_STEPS.findIndex((s) => s.id === step);
   const previous = SETUP_STEPS[index - 1];
 
@@ -122,9 +128,9 @@ function SetupPage() {
           <Link
             to="/setup"
             search={{ step: next }}
-            className={step === "demo" || done[step] ? PRIMARY_BUTTON : SECONDARY_BUTTON}
+            className={canMoveOn ? PRIMARY_BUTTON : SECONDARY_BUTTON}
           >
-            {step === "demo" || done[step] ? "Next" : "Skip for now"}:{" "}
+            {canMoveOn ? "Next" : "Skip for now"}:{" "}
             {SETUP_STEPS.find((s) => s.id === next)?.short}
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
@@ -134,7 +140,7 @@ function SetupPage() {
   );
 }
 
-function SetupStart({ overview }: { overview: DashboardOverview }) {
+function SetupStart({ overview }: { overview: DashboardOverview & { aiConfigured: boolean } }) {
   const status = getReplyStatus(overview);
   const done = getStepDone(overview);
   const progress = getSetupProgress(overview);
@@ -180,7 +186,13 @@ function SetupStart({ overview }: { overview: DashboardOverview }) {
                   {step.title}
                 </span>
                 <span className="text-xs text-slate-500">
-                  {step.id === "demo" ? "Optional" : done[step.id] ? "Done" : "To do"}
+                  {step.id === "demo"
+                    ? "Optional"
+                    : !done[step.id]
+                      ? "To do"
+                      : step.id === "ai" && !overview.setup.aiReady
+                        ? "Key saved, not verified"
+                        : "Done"}
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-300" aria-hidden="true" />
               </Link>

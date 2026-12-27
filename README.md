@@ -42,7 +42,7 @@ npm run db:migrate:local
 npm run dev
 ```
 
-Open the URL that `npm run dev` prints and sign in with the `ADMIN_PASSCODE` from your `.dev.vars` file. The example file sets it to `change-me`.
+Open the URL that `npm run dev` prints and sign in with the `ADMIN_PASSCODE` from your `.dev.vars` file. The example file sets it to `change-me`, which is for your own computer only. Choose a different one before you deploy.
 
 Click **Try a demo** to see a scripted sample chat. It uses no AI model. Without AI keys, the app uses D1 keyword search, and answers in Test Replies are labelled **Simulated**. WhatsApp cannot reach a copy on your computer, so deploy the app before you connect a real number. To try real providers, replace the placeholder values in `.dev.vars`. Never commit that file.
 
@@ -111,7 +111,7 @@ Create a file named `.env.deploy.json` in the project folder. Git ignores it.
 - **`ADMIN_PASSCODE`** signs you in and encrypts the settings you save. Store it in a password manager. If you change it later, saved keys and the MCP token become unreadable and you must enter them again.
 - **`PUBLIC_APP_URL`** is the exact `https://` address of your app. Your `workers.dev` subdomain is shown in the Cloudflare dashboard under **Workers & Pages**.
 
-Both must be there from the first upload. Without `ADMIN_PASSCODE`, the deployed app refuses every sign-in.
+Both must be there from the first upload. If either one is missing, the app refuses every sign-in, on your computer too. There is no built-in passcode.
 
 ### Deploy
 
@@ -126,14 +126,14 @@ The first command only checks the build. It does not verify that the required se
 
 ## 3. Connect WhatsApp and Go Live
 
-Sign in and open **`/setup`**. It has six steps, and you can stop and come back at any time.
+Sign in and open **`/setup`**. Guided setup has six steps, and you can stop and come back at any time.
 
 1. **Try a demo.** See a scripted sample chat. This step is optional.
 2. **Add your business facts.** Answer questions about your hours, services and prices, booking and policies. Check the text before you save it.
-3. **Choose your AI.** Pick a provider, save its key, and get a test answer. The label under the answer says whether your selected model wrote it. A simulated answer does not count as ready.
+3. **Choose your AI.** Pick a provider, save its key, and get a test answer. The label under the answer says whether your selected model wrote it. A simulated answer means your model is not working yet.
 4. **Connect WhatsApp.** Save your Zernio API key, choose your number, and connect it. Replies stay **Off**, and new messages still arrive in Chats.
-5. **Test on your phone.** Add your own number with `+` and the country code, such as `+60 12-345 6789`, and turn on **Test**. Only exact matches on the list get a reply. Ask a question from your facts, then ask for a person.
-6. **Review and go live.** Check the number, the last test and anything still missing, then confirm. The AI now answers every customer who messages that number.
+5. **Test on your phone.** Add your own number with `+` and the country code, such as `+60 12-345 6789`, and turn on **Test**. Only exact matches on the list get a reply. Ask a question from your facts, then ask for a person. A real reply from your selected model is what verifies your AI. If you later change the model, its key, or the connection, test again.
+6. **Review and go live.** Check the number, the last test and anything still missing, then confirm. The app blocks Live until Zernio confirms the connection and your selected model has answered a real test message. The AI now answers every customer who messages that number.
 
 Use **Pause** at the top of any page to turn off every AI reply. Changing the AI model never changes who gets replies.
 
@@ -162,8 +162,8 @@ You can finish setup without one. An assistant can help you write your business 
 
 | Access | What it allows |
 | --- | --- |
-| **Setup only** (default) | See setup status, add and edit business facts, preview replies, list your numbers, and change settings while replies are Off or in Test. |
-| **Full access** | Everything above, plus reading customer chats, changing CRM records, saving keys, connecting a number, deleting business facts, and going Live when the live checks pass. |
+| **Setup only** (default) | See setup status, read business facts and add new ones, preview replies, list your numbers, and change settings while replies are Off or in Test. |
+| **Full access** | Everything above, plus reading customer chats, changing CRM records, saving keys, connecting a number, and editing or deleting business facts. It can go Live only after the same checks as the app: a verified connection, a real test reply from the selected model, and `confirmLive: true`. |
 
 Keep the token private. You can replace or remove it on the same page. Enter API keys and connect your number in the app yourself, and never paste a key into a chat.
 
@@ -182,7 +182,7 @@ Tools marked **Full** need Full access.
 | `try_whatsapp_reply` | Previews how the AI answers a sample customer message in a safe sandbox with zero live sends. |
 | `list_kb_documents` | Lists every Business Knowledge document and its indexing status. |
 | `get_kb_document` | Reads one document's full text and every searchable passage chunk. |
-| `upsert_kb_document` | Adds a new Business Knowledge document or updates an existing one in place. |
+| `upsert_kb_document` | Adds a new Business Knowledge document. With Full access, it can also update an existing one in place. |
 | `delete_kb_document` | **Full.** Permanently deletes a document and all of its searchable passages. |
 | `search_kb` | Runs the same AI/keyword search the concierge uses to find answers. |
 | `list_conversations` | **Full.** Lists recent WhatsApp chats with customer names, phones, status, and 24-hour window alerts. |
@@ -223,6 +223,14 @@ Tools marked **Full** need Full access.
 ### Assistant tokens
 
 Tokens created before access levels were added no longer work. Create a new one in **`/settings?tab=security`** and update your assistant's settings.
+
+### Sign-in settings
+
+`ADMIN_PASSCODE` and `PUBLIC_APP_URL` must both be set, and the old development passcode no longer works. For local use, copy `.dev.vars.example` to `.dev.vars`.
+
+### Reply mode
+
+Your saved reply mode does not change. If replies are paused, turning on Live again needs the final review and its checks.
 
 ### A copy that used Wrangler
 

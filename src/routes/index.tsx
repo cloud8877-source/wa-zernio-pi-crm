@@ -15,11 +15,13 @@ import {
 } from "lucide-react";
 import { ReplyStatusBadge } from "../components/ReplyStatusBadge";
 import { StartChoices } from "../components/StartChoices";
+import { isModelConfigured } from "../lib/ai-providers";
 import { getNextStep, getSetupProgress, SETUP_STEPS } from "../lib/onboarding";
 import { parseTestPhones } from "../lib/phone";
 import { getChatReplyStatus, getReplyStatus } from "../lib/reply-status";
 import {
   getDashboardOverviewFn,
+  getSettingsHubFn,
   type ConversationRow,
   type DashboardOverview,
   type EnrichedConversationRow,
@@ -28,10 +30,11 @@ import {
 export const Route = createFileRoute("/")({
   loader: async ({
     context,
-  }): Promise<{ data: DashboardOverview; loadedAt: number } | null> => {
+  }): Promise<{ data: DashboardOverview; aiConfigured: boolean; loadedAt: number } | null> => {
     if (!context.authenticated) return null;
-    const data = await getDashboardOverviewFn();
-    return { data, loadedAt: Date.now() };
+    const [data, hub] = await Promise.all([getDashboardOverviewFn(), getSettingsHubFn()]);
+    const aiConfigured = isModelConfigured(data.profile.primaryProvider, hub);
+    return { data, aiConfigured, loadedAt: Date.now() };
   },
   errorComponent: OverviewError,
   component: OverviewPage,
@@ -170,7 +173,7 @@ function StatusBadge({ status }: { status: ConversationRow["status"] }) {
 function OverviewPage() {
   const loaderData = Route.useLoaderData();
   if (!loaderData) return null;
-  const { data, loadedAt } = loaderData;
+  const { data, aiConfigured, loadedAt } = loaderData;
   const { conversations, contactsCount, deals, kbDocuments, profile, setup } = data;
 
   const openConversations = conversations.filter((c) => c.status === "open").length;
@@ -191,8 +194,8 @@ function OverviewPage() {
 
   const status = getReplyStatus(data);
   const testPhones = parseTestPhones(profile.testPhonesJson);
-  const progress = getSetupProgress(data);
-  const nextStep = SETUP_STEPS.find((step) => step.id === getNextStep(data));
+  const progress = getSetupProgress({ ...data, aiConfigured });
+  const nextStep = SETUP_STEPS.find((step) => step.id === getNextStep({ ...data, aiConfigured }));
   const setupIncomplete = progress.done < progress.total;
   const firstRun = setupIncomplete && !setup.whatsappConnected;
   const hasActivity = conversations.length > 0 || deals.length > 0 || contactsCount > 0;

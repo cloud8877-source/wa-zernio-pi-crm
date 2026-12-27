@@ -115,7 +115,7 @@ export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
             ? "None"
             : credentials.mcpScope
               ? SCOPE_DETAILS[credentials.mcpScope].title
-              : "Old token that no longer works. Create a new one."}
+              : "None. Your old token no longer works."}
         </strong>
         {configured && credentials.keys.MCP_BEARER_TOKEN.maskedPreview && (
           <code className="ml-2 font-mono text-xs text-slate-500">
@@ -123,6 +123,15 @@ export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
           </code>
         )}
       </p>
+
+      {configured && !credentials.mcpScope && (
+        <Notice tone="warn" title="Replace your old token">
+          <p>
+            It was made before access levels were added. Choose the access below, click Replace
+            token, then update your assistant&apos;s settings.
+          </p>
+        </Notice>
+      )}
 
       <fieldset className="space-y-2">
         <legend className={LABEL}>

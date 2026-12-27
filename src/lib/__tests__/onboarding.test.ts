@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { decodeModel, encodeModel, modelOptionsWithCurrent } from "../ai-providers";
+import { decodeModel, encodeModel, isModelConfigured, modelOptionsWithCurrent } from "../ai-providers";
 import { MCP_CLIENT_GUIDES } from "../mcp-access";
-import { getNextStep, getSetupProgress, getStepDone, parseSetupStep } from "../onboarding";
+import {
+  getNextStep,
+  getSetupProgress,
+  getStepAfterSkip,
+  getStepDone,
+  parseSetupStep,
+} from "../onboarding";
 import { buildGoLiveSave, buildTestModeSave } from "../profile-save";
 
 const fresh = {
   globalPaused: true,
+  aiConfigured: false,
   setup: {
     operatingMode: "off" as const,
     whatsappConnected: false,
@@ -34,12 +41,28 @@ describe("setup steps", () => {
     expect(getStepDone(saved).whatsapp).toBe(false);
   });
 
+  it("moves on to the phone test once a key is saved, because that test verifies the AI", () => {
+    const ready = {
+      ...fresh,
+      aiConfigured: true,
+      setup: { ...fresh.setup, kbReady: true, whatsappConnected: true, webhookReady: true },
+    };
+    expect(getNextStep(ready, "ai")).toBe("test");
+    expect(getSetupProgress(ready).done).toBe(3);
+  });
+
   it("goes to the next unfinished step after connecting first", () => {
     const connected = {
       ...fresh,
       setup: { ...fresh.setup, whatsappConnected: true, webhookReady: true },
     };
     expect(getNextStep(connected, "whatsapp")).toBe("business");
+  });
+
+  it("moves forward when a step is skipped, never back", () => {
+    expect(getStepAfterSkip(fresh, "ai")).toBe("whatsapp");
+    expect(getStepAfterSkip(fresh, "whatsapp")).toBe("test");
+    expect(getStepAfterSkip(fresh, "test")).toBe("live");
   });
 
   it("does not show a paused Live workspace as live", () => {
@@ -78,6 +101,33 @@ describe("model choices", () => {
       provider: "openai",
       modelId: "custom-model",
     });
+  });
+});
+
+describe("model setup", () => {
+  const hub = (isPlaceholder: boolean, mcpUrl: string) => {
+    const key = { isPlaceholder };
+    return {
+      credentials: {
+        keys: {
+          OPENCODE_API_KEY: { isPlaceholder: true },
+          ANTHROPIC_API_KEY: key,
+          OPENAI_API_KEY: { isPlaceholder: true },
+          GEMINI_API_KEY: { isPlaceholder: true },
+        },
+      },
+      mcpUrl,
+    };
+  };
+
+  it("needs the selected provider's own key", () => {
+    expect(isModelConfigured("anthropic", hub(false, "https://app.example/mcp"))).toBe(true);
+    expect(isModelConfigured("openai", hub(false, "https://app.example/mcp"))).toBe(false);
+  });
+
+  it("counts Workers AI only in a deployed app", () => {
+    expect(isModelConfigured("cloudflare", hub(true, "https://app.example/mcp"))).toBe(true);
+    expect(isModelConfigured("cloudflare", hub(true, "http://localhost:5173/mcp"))).toBe(false);
   });
 });
 

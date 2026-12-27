@@ -219,12 +219,17 @@ export function AiStep({ overview, hub, loadedAt, refresh }: StepProps) {
           <PreviewSourceBadge source={answer.source} />
         </section>
       )}
+      {answer?.source.isRealAnswer && !setup.aiReady && (
+        <Notice tone="success" title="Your AI answered">
+          <p>Check that the answer is right. The phone test in step 5 then verifies it on WhatsApp.</p>
+        </Notice>
+      )}
       {answer && !answer.source.isRealAnswer && (
         <Notice tone="warn" title="Your AI is not ready yet">
           <p>
             {answer.source.kind === "simulated"
               ? provider?.key
-                ? `Save a ${provider.title} API key, then try again.`
+                ? `Save your ${provider.title} API key, then try again.`
                 : "Workers AI needs the deployed app. On your own computer, choose another provider to get a real answer."
               : "Check the key, your balance with the provider and the chosen model, then try again."}
           </p>
@@ -239,7 +244,7 @@ export function AiStep({ overview, hub, loadedAt, refresh }: StepProps) {
             ok: true,
           },
           {
-            label: "Last verified answer",
+            label: "Verified by a WhatsApp test",
             value: formatWhen(setup.aiVerifiedAt, loadedAt),
             ok: setup.aiReady,
           },

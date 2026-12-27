@@ -1,3 +1,4 @@
+import { isLocalAddress } from "./onboarding";
 import { SUPPORTED_MODEL_OPTIONS, type SupportedModelOption } from "./models";
 
 export type AiKeyName =
@@ -110,4 +111,17 @@ export function modelOptionsWithCurrent(provider: string, modelId: string): Supp
     { provider, modelId, label: `Current: ${provider}/${modelId}` },
     ...SUPPORTED_MODEL_OPTIONS,
   ];
+}
+
+/** Whether a model has what it needs to answer. Only a real test reply shows that it works. */
+export function isModelConfigured(
+  provider: string,
+  hub: {
+    credentials: { keys: Record<AiKeyName, { isPlaceholder: boolean }> };
+    mcpUrl: string;
+  },
+): boolean {
+  const info = AI_PROVIDERS.find((item) => item.provider === provider);
+  if (!info) return false;
+  return info.key ? !hub.credentials.keys[info.key.name].isPlaceholder : !isLocalAddress(hub.mcpUrl);
 }

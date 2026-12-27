@@ -1,14 +1,15 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { formatWhen, isLocalAddress } from "../../lib/onboarding";
-import { describeAccount } from "../../lib/phone";
+import { connectedNumberName, describeAccount } from "../../lib/phone";
 import { getEffectiveMode } from "../../lib/reply-status";
+import { describeWebhookHealth } from "../../lib/webhook-health";
 import {
   connectZernioNumberFn,
   listZernioNumbersFn,
   saveCredentialsFn,
 } from "../../server/functions/app";
-import type { ZernioAccount } from "../../server/zernio/client";
+import type { ZernioAccount, ZernioWebhookHealth } from "../../server/zernio/client";
 import { PauseButton } from "../PauseButton";
 import type { StepProps } from "./types";
 import {
@@ -18,7 +19,6 @@ import {
   HINT,
   LABEL,
   Notice,
-  type NoticeTone,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
   StepHeader,
@@ -33,10 +33,12 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
   const hasKey = !credentials.keys.ZERNIO_API_KEY.isPlaceholder;
   const [keyInput, setKeyInput] = useState("");
   const [numbers, setNumbers] = useState<ZernioAccount[] | null>(null);
-  const [selectedId, setSelectedId] = useState(credentials.defaultAccountId ?? "");
-  const [result, setResult] = useState<{ tone: NoticeTone; title: string; text: string } | null>(
-    null,
+  const [selectedId, setSelectedId] = useState(
+    setup.whatsappConnected ? (credentials.defaultAccountId ?? "") : "",
   );
+  const [result, setResult] = useState<ZernioWebhookHealth | null>(null);
+  // Read after the refresh, so "verified" is always the server's own answer.
+  const notice = result && describeWebhookHealth(result, setup.webhookReady, hub.webhookUrl);
   const load = useAction();
   const connect = useAction();
   const selected = numbers?.find((number) => number.id === selectedId);
@@ -63,32 +65,12 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
     if (!selected) return;
     void connect.run(async () => {
       setResult(null);
-      const name = describeAccount(selected);
       const response = await connectZernioNumberFn({
-        data: { accountId: selected.id, accountName: name },
+        data: { accountId: selected.id, accountName: describeAccount(selected) },
       });
       await refresh();
       if (!response.ok) throw new Error(response.error ?? "Zernio did not accept the connection.");
-      const health = response.webhookHealth;
-      if (response.action === "local_demo" || health.isOfflineDemo) {
-        setResult({
-          tone: "warn",
-          title: "Sample number only",
-          text: "No real Zernio key is saved, so nothing was connected to WhatsApp.",
-        });
-      } else if (health.ok && health.found && health.active && health.accountFilterOk !== false) {
-        setResult({
-          tone: "success",
-          title: `${name} is connected`,
-          text: "Zernio confirmed the connection. Your reply mode did not change.",
-        });
-      } else {
-        setResult({
-          tone: "warn",
-          title: "Connected, but not verified",
-          text: health.error ?? "Zernio could not confirm the connection. Try connecting again.",
-        });
-      }
+      setResult(response.webhookHealth);
     }, "Could not connect this number.");
   }
 
@@ -107,7 +89,7 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
         <Notice tone="warn" title={`Replies are in ${mode === "live" ? "Live" : "Test"} mode`}>
           <p>
             {mode === "live"
-              ? "The AI may answer customers as soon as this number is connected."
+              ? "You can't change the number while replies are Live. Turn them off first."
               : "The AI may answer your test phones as soon as this number is connected."}
           </p>
           <PauseButton label="Turn replies off first" className={SECONDARY_BUTTON} />
@@ -210,9 +192,13 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
       )}
 
       {connect.error && <Notice tone="error" title="Not connected">{connect.error}</Notice>}
-      {result && (
-        <Notice tone={result.tone} title={result.title}>
-          <p>{result.text}</p>
+      {notice && (
+        <Notice
+          tone={notice.kind}
+          title={notice.title}
+        >
+          <p>{notice.detail}</p>
+          {notice.kind === "success" && <p>Your reply mode did not change.</p>}
         </Notice>
       )}
 
@@ -220,9 +206,7 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
         items={[
           {
             label: "Saved number",
-            value: setup.whatsappConnected
-              ? credentials.defaultAccountName || credentials.defaultAccountId || "Saved"
-              : "None",
+            value: connectedNumberName(setup.whatsappConnected, credentials) ?? "None",
             ok: setup.whatsappConnected,
           },
           {

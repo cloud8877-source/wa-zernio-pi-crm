@@ -38,3 +38,11 @@ export function describeAccount(account: { name: string; phone?: string }): stri
   if (!phone || name.replace(/\D/g, "").includes(phone.replace(/\D/g, ""))) return name || phone || "";
   return name ? `${name} (${phone})` : phone;
 }
+
+/** The connected number's name, or `null` when there is none. Example settings hold a fake ID. */
+export function connectedNumberName(
+  whatsappConnected: boolean,
+  account: { defaultAccountId: string | null; defaultAccountName: string | null },
+): string | null {
+  return whatsappConnected ? account.defaultAccountName || account.defaultAccountId : null;
+}

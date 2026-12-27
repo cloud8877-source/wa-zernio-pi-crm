@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { formatWhen } from "../../lib/onboarding";
-import { parseTestPhones } from "../../lib/phone";
+import { connectedNumberName, parseTestPhones } from "../../lib/phone";
 import { buildTestModeSave } from "../../lib/profile-save";
 import { getEffectiveMode } from "../../lib/reply-status";
 import { saveAgentProfileFn } from "../../server/functions/app";
@@ -29,7 +29,8 @@ export function TestStep({ overview, hub, loadedAt, refresh }: StepProps) {
   const [phones, setPhones] = useState(savedPhones);
   const { busy, error, setError, run } = useAction();
   const check = useAction();
-  const number = hub.credentials.defaultAccountName || "your business number";
+  const number =
+    connectedNumberName(setup.whatsappConnected, hub.credentials) ?? "your business number";
   const testing = mode === "test";
   const waiting = testing && setup.lastTestAt === null;
 

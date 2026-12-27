@@ -25,15 +25,17 @@ export interface SetupProgressInput {
     kbReady: boolean;
     lastTestAt: number | null;
   };
+  /** The selected model has a key. Only a phone test verifies it, which is the next steps' job. */
+  aiConfigured: boolean;
 }
 
-/** Done means checked by the server, not only saved. The demo is optional and never counts. */
+/** A connected number must also be verified. The demo is optional and never counts. */
 export function getStepDone(input: SetupProgressInput): Record<SetupStepId, boolean> {
   const { setup } = input;
   return {
     demo: false,
     business: setup.kbReady,
-    ai: setup.aiReady,
+    ai: input.aiConfigured || setup.aiReady,
     whatsapp: setup.whatsappConnected && setup.webhookReady,
     test: setup.lastTestAt !== null,
     live: getEffectiveMode(input) === "live",
@@ -54,6 +56,13 @@ export function getSetupProgress(input: SetupProgressInput): { done: number; tot
 export function getNextStep(input: SetupProgressInput, current?: SetupStepId): SetupStepId {
   const done = getStepDone(input);
   return REQUIRED_STEPS.find((step) => step.id !== current && !done[step.id])?.id ?? "live";
+}
+
+/** Skipping always moves forward: the next unfinished step after `current`, or the review. */
+export function getStepAfterSkip(input: SetupProgressInput, current: SetupStepId): SetupStepId {
+  const done = getStepDone(input);
+  const index = SETUP_STEPS.findIndex((step) => step.id === current);
+  return SETUP_STEPS.slice(index + 1).find((step) => !done[step.id])?.id ?? "live";
 }
 
 export function formatWhen(timestamp: number | null, now: number): string {

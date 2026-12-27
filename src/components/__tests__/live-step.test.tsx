@@ -15,11 +15,12 @@ const NOW = 1_800_000_000_000;
 function renderReview(
   setup: Partial<StepProps["overview"]["setup"]>,
   globalPaused = true,
+  account = { defaultAccountId: "acc_1", defaultAccountName: "Shop (+60123456789)" as string | null },
 ): string {
   const props = {
     loadedAt: NOW,
     refresh: async () => {},
-    hub: { credentials: { defaultAccountId: "acc_1", defaultAccountName: "Shop (+60123456789)" } },
+    hub: { credentials: account },
     overview: {
       globalPaused,
       profile: { primaryProvider: "anthropic", primaryModel: "claude-sonnet-5-6" },
@@ -57,6 +58,16 @@ describe("final go-live review", () => {
     const html = renderReview({ canGoLive: false, blockers: ["Send a test message first."] });
     expect(html).toContain("Send a test message first.");
     expect(html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).toContain("disabled");
+  });
+
+  it("never shows the example account ID as a number", () => {
+    const html = renderReview({ whatsappConnected: false, canGoLive: false }, true, {
+      defaultAccountId: "acc_replace_me",
+      defaultAccountName: null,
+    });
+    expect(html).not.toContain("acc_replace_me");
+    expect(html).toContain("messages my number.");
+    expect(goLiveButton(html)).toContain("disabled");
   });
 
   it("offers one-click pause instead of go-live while Live", () => {

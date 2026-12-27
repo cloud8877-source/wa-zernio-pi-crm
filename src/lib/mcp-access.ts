@@ -8,7 +8,7 @@ export const SCOPE_DETAILS: Record<
     title: "Setup only",
     can: [
       "See what is set up and what is missing",
-      "Add and edit business facts",
+      "Read your business facts and add new ones",
       "Preview replies in the sandbox",
       "Change settings while replies are Off or in Test",
       "List your WhatsApp numbers",
@@ -16,7 +16,7 @@ export const SCOPE_DETAILS: Record<
     cannot: [
       "Read customer chats or change CRM records",
       "Save keys or connect a WhatsApp number",
-      "Delete business facts",
+      "Edit or delete existing business facts",
       "Go Live or change settings while Live",
     ],
   },
@@ -27,8 +27,8 @@ export const SCOPE_DETAILS: Record<
       "Read customer chats and contact details",
       "Change contacts and deals",
       "Save keys and connect a WhatsApp number",
-      "Delete business facts",
-      "Go Live, if the live checks pass and it confirms the change",
+      "Edit and delete business facts",
+      "Go Live, but only after the same checks as in the app: a verified connection, a real test reply and a confirmation",
     ],
     cannot: [],
   },
@@ -85,7 +85,7 @@ export const MCP_CLIENT_GUIDES: readonly McpClientGuide[] = [
 
 export const ASSISTANT_PROMPT = `Help me set up my WhatsApp AI replies in plain English, using the whatsapp-ai-reply tools.
 1. Call get_setup_status. Tell me what is done, what is missing, and whether replies are Off, Test or Live.
-2. Ask me about my opening hours, services and prices, booking and policies. Show me the FAQ before you save it with upsert_kb_document.
+2. Ask me about my opening hours, services and prices, booking and policies. Show me the FAQ before you save it as a new document with upsert_kb_document. I will edit existing documents in the app.
 3. Preview three customer questions with try_whatsapp_reply. Tell me if an answer was simulated instead of written by my AI model.
 4. Never ask me for an API key, passcode or access token. I will enter keys and connect my number in the app myself.
 5. Use Test mode only with my own full phone number, and leave going Live to me in the app.`;

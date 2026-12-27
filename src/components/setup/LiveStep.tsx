@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { formatWhen } from "../../lib/onboarding";
+import { connectedNumberName } from "../../lib/phone";
 import { buildGoLiveSave } from "../../lib/profile-save";
 import { getReplyStatus } from "../../lib/reply-status";
 import { saveAgentProfileFn } from "../../server/functions/app";
@@ -23,8 +24,7 @@ export function LiveStep({ overview, hub, loadedAt, refresh }: StepProps) {
   const { profile, setup } = overview;
   const status = getReplyStatus(overview);
   const live = status.mode === "live";
-  const number =
-    hub.credentials.defaultAccountName || hub.credentials.defaultAccountId || null;
+  const number = connectedNumberName(setup.whatsappConnected, hub.credentials);
   const [confirmed, setConfirmed] = useState(false);
   const { busy, error, run } = useAction();
 
@@ -48,7 +48,7 @@ export function LiveStep({ overview, hub, loadedAt, refresh }: StepProps) {
       {live && (
         <Notice
           tone={status.tone === "live" ? "success" : "warn"}
-          title={status.tone === "live" ? `Answering customers on ${number}` : status.label}
+          title={status.tone === "live" ? `Answering customers on ${number ?? "your number"}` : status.label}
         >
           <p>Turning replies off is immediate. Messages keep arriving in Chats.</p>
           <PauseButton label="Pause all AI replies" className={PAUSE_ALL_BUTTON} />
@@ -59,8 +59,8 @@ export function LiveStep({ overview, hub, loadedAt, refresh }: StepProps) {
         items={[
           {
             label: "Number that will reply",
-            value: setup.whatsappConnected ? (number ?? "Saved") : "None",
-            ok: setup.whatsappConnected,
+            value: number ?? "None",
+            ok: number !== null,
           },
           {
             label: "Connection verified",
@@ -70,11 +70,6 @@ export function LiveStep({ overview, hub, loadedAt, refresh }: StepProps) {
           {
             label: "AI model",
             value: `${profile.primaryProvider}/${profile.primaryModel}`,
-            ok: setup.aiReady,
-          },
-          {
-            label: "Last verified AI answer",
-            value: formatWhen(setup.aiVerifiedAt, loadedAt),
             ok: setup.aiReady,
           },
           {
@@ -116,7 +111,7 @@ export function LiveStep({ overview, hub, loadedAt, refresh }: StepProps) {
             />
             <span>
               I have checked the test replies. I want the AI to answer every customer who messages{" "}
-              <strong>{number ?? "my number"}</strong>.
+              {number ? <strong>{number}</strong> : "my number"}.
             </span>
           </label>
           <button
