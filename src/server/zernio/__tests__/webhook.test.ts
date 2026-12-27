@@ -89,6 +89,19 @@ describe("normalizeZernioWebhook", () => {
     }
   });
 
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["a user id without a phone number", { businessScopedUserId: "60123456789" }, undefined],
+    ["a user id and a null phone number", { businessScopedUserId: "60123456789", phoneNumber: null }, undefined],
+    ["a null phone number", { phoneNumber: null }, undefined],
+    ["an empty phone number", { phoneNumber: "" }, undefined],
+    ["an invalid phone number", { phoneNumber: "12345" }, undefined],
+    ["a user id and a real phone number", { businessScopedUserId: "60123456789", phoneNumber: "+60198765432" }, "60198765432"],
+    ["neither field, as in older payloads", {}, "60123456789"],
+  ])("reads the phone of a sender with a numeric id and %s", (_name, fields, phone) => {
+    const payload = received({ sender: { id: "60123456789", ...fields } }, { participantId: "60199999999" });
+    expect(normalize(payload)?.senderPhone).toBe(phone);
+  });
+
   it("gives a redelivery without ids the same event id, but each event its own", () => {
     const { id: _id, ...withoutId } = received();
     expect(normalize(withoutId)?.eventId).toBe(normalize(withoutId)?.eventId);

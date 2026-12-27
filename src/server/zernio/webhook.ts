@@ -77,6 +77,15 @@ function oneOf<T extends string>(allowed: readonly T[], value: unknown): T | und
   return allowed.find((candidate) => candidate === value);
 }
 
+/**
+ * `sender.id` is the business-scoped user id when the user hides their number, and that id can look
+ * like a phone number. So `id` counts only in older payloads, which have neither identity field.
+ */
+function senderPhoneOf(sender: Json): string | undefined {
+  const isLegacy = !("phoneNumber" in sender) && !("businessScopedUserId" in sender);
+  return toE164Digits(isLegacy ? sender.id : sender.phoneNumber) ?? undefined;
+}
+
 /** Accepts Zernio's nested envelope and the flat `payload.data.*` one. `null` means ignore the event. */
 export function normalizeZernioWebhook(
   payload: Record<string, unknown>,
@@ -127,10 +136,8 @@ export function normalizeZernioWebhook(
   // On outgoing messages `sender` is the business itself, so it must not reach a contact record.
   const sender =
     isSent || msgObj?.direction === "outgoing" ? undefined : asObject(msgObj?.sender);
-  // `sender.id` is the phone number unless the user hides it, when it is an opaque user id. A sender
-  // without a phone number stays unknown rather than borrowing one from another field.
   const senderPhone = sender
-    ? (phoneDigits(sender.phoneNumber) ?? toE164Digits(sender.id) ?? undefined)
+    ? senderPhoneOf(sender)
     : (phoneDigits(payload.participantId) ?? phoneDigits(data?.from));
 
   return {
