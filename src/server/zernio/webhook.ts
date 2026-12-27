@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { phoneDigits, toE164Digits } from "../delivery/phone";
+
 const ATTACHMENT_TYPES = ["image", "video", "audio", "file", "sticker"] as const;
 const DELIVERY_STATUSES = ["sent", "delivered", "read", "failed"] as const;
 
@@ -24,6 +27,8 @@ export interface NormalizedZernioWebhook {
     mimeType?: string;
   };
   deliveryStatus?: "sent" | "delivered" | "read" | "failed";
+  /** When the webhook arrived, so that queue retries keep the original time. */
+  receivedAt?: number;
 }
 
 type Json = Record<string, unknown>;
@@ -94,10 +99,13 @@ export function normalizeZernioWebhook(
   if (platform && platform !== "whatsapp") return null;
 
   const event = headers.get("X-Zernio-Event") ?? String(payload.event ?? "");
+  // A redelivery must get the same id. A message id alone is shared by all events about that message.
   const eventId =
-    headers.get("X-Zernio-Event-Id") ??
-    headers.get("webhook-id") ??
-    String(payload.id ?? msgObj?.id ?? crypto.randomUUID());
+    firstString(headers.get("X-Zernio-Event-Id"), headers.get("webhook-id"), payload.id) ??
+    `${event}:${
+      firstString(msgObj?.id, payload.messageId, data?.messageId) ??
+      createHash("sha256").update(JSON.stringify(payload)).digest("hex")
+    }`;
 
   const source = firstString(...sources);
   const sentVia = firstString(
@@ -119,14 +127,11 @@ export function normalizeZernioWebhook(
   // On outgoing messages `sender` is the business itself, so it must not reach a contact record.
   const sender =
     isSent || msgObj?.direction === "outgoing" ? undefined : asObject(msgObj?.sender);
-  // `sender.id` is the phone number unless the user hides it, when it is an opaque user id.
-  const senderId = firstString(sender?.id);
-  const phone = firstString(
-    sender?.phoneNumber,
-    senderId && /^\+?\d{7,15}$/.test(senderId) ? senderId : undefined,
-    payload.participantId,
-    data?.from,
-  );
+  // `sender.id` is the phone number unless the user hides it, when it is an opaque user id. A sender
+  // without a phone number stays unknown rather than borrowing one from another field.
+  const senderPhone = sender
+    ? (phoneDigits(sender.phoneNumber) ?? toE164Digits(sender.id) ?? undefined)
+    : (phoneDigits(payload.participantId) ?? phoneDigits(data?.from));
 
   return {
     eventId,
@@ -145,7 +150,7 @@ export function normalizeZernioWebhook(
       payload.messageId,
       data?.messageId,
     ),
-    senderPhone: phone?.replace(/\D/g, "") || undefined,
+    senderPhone,
     senderName: firstString(sender?.name, payload.participantName, data?.senderName),
     text:
       firstString(

@@ -41,6 +41,10 @@ export interface TurnExecutionScope {
   sentPayloads: CompiledZernioBubble[];
   sandboxDiffs: SandboxCrmDiff[];
   toolTraces: ToolTraceEntry[];
+  /** Live turns only: the durable turn every send belongs to. */
+  turnId?: string;
+  /** Live turns only: whether the profile's own primary model is answering. */
+  isPrimaryModel?: boolean;
 }
 
 export const turnScopeStorage = new AsyncLocalStorage<TurnExecutionScope>();
@@ -113,15 +117,28 @@ export async function searchKbFallbackD1(
   }));
 }
 
-export type SendWhatsAppMessageFn = (
-  conversationId: string,
-  body: Record<string, unknown>,
-) => Promise<string>;
+/** What became of one live reply. Only `rejected` may be followed by another reply. */
+export type LiveDelivery =
+  | { status: "sent"; messageIds: string[] }
+  | { status: "rejected" | "unconfirmed" | "stopped"; detail: string };
 
-export function buildWhatsAppCrmExtension(
-  env: Env,
-  sendMessageFn: SendWhatsAppMessageFn,
-): Extension {
+export interface LiveTurnPort {
+  /**
+   * The live turn in progress. Pi may run a tool from a wake-up of its own, where the async context
+   * is missing or belongs to an earlier turn.
+   */
+  currentScope(): TurnExecutionScope | undefined;
+  deliver(scope: TurnExecutionScope, bubbles: CompiledZernioBubble[]): Promise<LiveDelivery>;
+  /** Remembers the handoff durably, before the inbox is updated. */
+  noteEscalation(scope: TurnExecutionScope, reason: string): void;
+}
+
+export function buildWhatsAppCrmExtension(env: Env, live: LiveTurnPort): Extension {
+  const currentScope = (): TurnExecutionScope | undefined => {
+    const stored = turnScopeStorage.getStore();
+    return stored?.mode === "sandbox" ? stored : live.currentScope();
+  };
+
   const kbSearchTool = defineTool({
     name: "kb_search",
     description:
@@ -132,7 +149,7 @@ export function buildWhatsAppCrmExtension(
     }),
     async execute(args) {
       const startedAt = Date.now();
-      const scope = turnScopeStorage.getStore();
+      const scope = currentScope();
       const namespace = scope?.ragNamespace || "default";
       const topK = Math.min(Math.max(Math.round(args.topK ?? 4), 1), 8);
 
@@ -214,7 +231,7 @@ export function buildWhatsAppCrmExtension(
     }),
     async execute(args) {
       const startedAt = Date.now();
-      const scope = turnScopeStorage.getStore();
+      const scope = currentScope();
       if (!scope) {
         return {
           isError: true,
@@ -335,7 +352,7 @@ export function buildWhatsAppCrmExtension(
     }),
     async execute(args) {
       const startedAt = Date.now();
-      const scope = turnScopeStorage.getStore();
+      const scope = currentScope();
       if (!scope) {
         return {
           isError: true,
@@ -371,6 +388,7 @@ export function buildWhatsAppCrmExtension(
         };
       }
 
+      live.noteEscalation(scope, args.reason);
       const db = getDb(env.DB);
       await db
         .update(schema.conversations)
@@ -457,7 +475,7 @@ export function buildWhatsAppCrmExtension(
     }),
     async execute(args) {
       const startedAt = Date.now();
-      const scope = turnScopeStorage.getStore();
+      const scope = currentScope();
       if (!scope) {
         return {
           isError: true,
@@ -528,43 +546,33 @@ export function buildWhatsAppCrmExtension(
         scope.lastInboundAt,
       );
 
-      for (const bubble of compiled.payloads) {
-        scope.sentPayloads.push(bubble);
-      }
-
-      const messageIds: string[] = [];
+      let messageIds: string[] = [];
       if (scope.mode === "live") {
-        const db = getDb(env.DB);
-        for (const bubble of compiled.payloads) {
-          const sentId = await sendMessageFn(scope.conversationId, bubble.body);
-          messageIds.push(sentId);
-          await db
-            .insert(schema.messagesIndex)
-            .values({
-              id: sentId,
-              conversationId: scope.conversationId,
-              direction: "out_ai",
-              messageType: bubble.messageType,
-              bodyPreview: bubble.preview,
-              compiledPayloadJson: JSON.stringify(bubble.body),
-              deliveryStatus: "sent",
-              modelUsed: scope.activeModelLabel,
-              createdAt: Date.now(),
-            })
-            .onConflictDoNothing();
+        const delivery = await live.deliver(scope, compiled.payloads);
+        if (delivery.status !== "sent") {
+          scope.toolTraces.push({
+            tool: "compose_whatsapp_reply",
+            input: { mode: args.mode },
+            outputSummary: `Reply ${delivery.status}: ${delivery.detail}`,
+            durationMs: Date.now() - startedAt,
+          });
+          const mayTryAgain = delivery.status === "rejected";
+          return {
+            isError: true,
+            output: [
+              {
+                type: "text",
+                text: mayTryAgain
+                  ? `The reply was not sent. ${delivery.detail}. Correct the message and send it once more, or escalate to a human.`
+                  : "Do not send this or any other reply. A person will follow up.",
+              },
+            ],
+            ...(mayTryAgain ? {} : { control: { terminate: true } }),
+          };
         }
-
-        const lastBubble = compiled.payloads[compiled.payloads.length - 1];
-        if (lastBubble) {
-          await db
-            .update(schema.conversations)
-            .set({
-              lastMessagePreview: lastBubble.preview,
-              updatedAt: Date.now(),
-            })
-            .where(eq(schema.conversations.id, scope.conversationId));
-        }
+        messageIds = delivery.messageIds;
       }
+      scope.sentPayloads.push(...compiled.payloads);
 
       scope.toolTraces.push({
         tool: "compose_whatsapp_reply",
@@ -601,7 +609,7 @@ export function buildWhatsAppCrmExtension(
     ],
     sections: [
       section("tenant-instructions", () => {
-        const scope = turnScopeStorage.getStore();
+        const scope = currentScope();
         const prompt = scope?.systemPrompt?.trim();
         return [
           prompt ||
