@@ -30,7 +30,7 @@ export async function ensureDefaultAgentProfile(d1: D1Database): Promise<AgentPr
     debounceMs: 2500,
     ragNamespace: "default",
     isPublished: true,
-    operatingMode: "live",
+    operatingMode: "off",
     testPhonesJson: "[]",
     handoverMessage: "Thanks for your message! A team member will reply to you here shortly.",
     quietHours: 12,

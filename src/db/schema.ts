@@ -20,10 +20,14 @@ export const agentProfiles = sqliteTable("agent_profiles", {
   debounceMs: integer("debounce_ms").notNull().default(2500),
   ragNamespace: text("rag_namespace").notNull().default("default"),
   isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
-  /** `test` replies only to `testPhonesJson`; `off` replies to nobody. */
+  /**
+   * `test` replies only to `testPhonesJson`; `off` replies to nobody. Drizzle fills in this default
+   * itself. Migration 0001 still says 'live' for raw SQL inserts, because SQLite can only change a
+   * column default by rebuilding the table. `drizzle-kit generate` will propose that rebuild.
+   */
   operatingMode: text("operating_mode", { enum: ["off", "test", "live"] })
     .notNull()
-    .default("live"),
+    .default("off"),
   testPhonesJson: text("test_phones_json").notNull().default("[]"),
   handoverMessage: text("handover_message")
     .notNull()

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   decryptSecretValue,
@@ -12,33 +10,7 @@ import {
   saveWorkspaceSecret,
   verifyMcpBearerRequest,
 } from "../settings-crypto";
-
-/** An in-memory SQLite database with the real migrations, behind the part of D1's API drizzle uses. */
-function createTestD1(migrations = ["0000_init", "0001_settings_and_mcp"]): D1Database {
-  const sqlite = new DatabaseSync(":memory:");
-  for (const name of migrations) sqlite.exec(readFileSync(`drizzle/${name}.sql`, "utf8"));
-  const statement = (sql: string, params: SQLInputValue[] = []) => {
-    const all = async () => ({ results: sqlite.prepare(sql).all(...params), success: true, meta: {} });
-    return {
-      bind: (...values: SQLInputValue[]) => statement(sql, values),
-      all,
-      run: all,
-      raw: async () => {
-        const prepared = sqlite.prepare(sql);
-        prepared.setReturnArrays(true);
-        return prepared.all(...params);
-      },
-    };
-  };
-  return {
-    prepare: (sql: string) => statement(sql),
-    batch: async (statements: ReturnType<typeof statement>[]) => {
-      const results = [];
-      for (const item of statements) results.push(await item.all());
-      return results;
-    },
-  } as unknown as D1Database;
-}
+import { createTestD1 } from "./test-d1";
 
 const PASSCODE = { ADMIN_PASSCODE: "owner-pass", PUBLIC_APP_URL: "https://crm.example.com" };
 const ZERNIO_KEY = "zrn_live_abcdef123456";
@@ -70,6 +42,19 @@ describe("encryption", () => {
     for (const bad of [tampered, "", "abc", "zz:zz", cipher.split(":")[0]]) {
       expect(await decryptSecretValue(bad, PASSCODE)).toBeNull();
     }
+  });
+});
+
+describe("encryption without full configuration", () => {
+  it("still reads saved values when only the public URL is missing", async () => {
+    const cipher = await encryptSecretValue("sekrit", PASSCODE);
+    expect(await decryptSecretValue(cipher, { ADMIN_PASSCODE: "owner-pass" })).toBe("sekrit");
+  });
+
+  it("never encrypts under a well-known key", async () => {
+    await expect(encryptSecretValue("sekrit", { PUBLIC_APP_URL: "http://localhost:5173" })).rejects.toThrow(
+      "ADMIN_PASSCODE",
+    );
   });
 });
 
@@ -143,25 +128,39 @@ describe("MCP token", () => {
       env,
     );
 
-  it("is shown once and replaced on rotation", async () => {
+  it("is shown once, defaults to setup access, and is replaced on rotation", async () => {
     const created = await getOrCreateMcpToken(d1, env);
-    expect(created.token).toMatch(/^mcp_sk_[0-9a-f]{48}$/);
-    const again = await getOrCreateMcpToken(d1, env);
-    expect(again).toEqual({ maskedPreview: created.maskedPreview, configured: true });
+    expect(created).toMatchObject({ scope: "setup" });
+    expect(created.token).toMatch(/^mcp_setup_[0-9a-f]{48}$/);
+    // Asking for more access without rotating must not widen, or pretend to widen, the token.
+    const again = await getOrCreateMcpToken(d1, env, { scope: "full" });
+    expect(again).toEqual({
+      maskedPreview: created.maskedPreview,
+      configured: true,
+      scope: "setup",
+    });
+    expect(await verify(`Bearer ${created.token}`)).toBe("setup");
 
-    const rotated = await getOrCreateMcpToken(d1, env, true);
-    expect(rotated.token).not.toBe(created.token);
-    expect(await verify(`Bearer ${created.token}`)).toBe(false);
-    expect(await verify(`Bearer ${rotated.token}`)).toBe(true);
+    const rotated = await getOrCreateMcpToken(d1, env, { rotate: true, scope: "full" });
+    expect(await verify(`Bearer ${created.token}`)).toBeNull();
+    expect(await verify(`bearer ${rotated.token}`)).toBe("full");
+    expect(await getCredentialsStatus(d1, env)).toMatchObject({ mcpScope: "full" });
   });
 
-  it("or the admin passcode authenticates, and nothing else does", async () => {
-    expect(await verify("Bearer owner-pass")).toBe(true);
+  it("is the only thing that authenticates", async () => {
     const { token } = await getOrCreateMcpToken(d1, env);
-    expect(await verify(`bearer ${token}`)).toBe(true);
-    expect(await verify("Bearer owner-pass")).toBe(true);
-    for (const bad of [undefined, "Bearer ", "Bearer wrong", `Basic ${token}`, `${token}`]) {
-      expect(await verify(bad)).toBe(false);
+    for (const bad of [undefined, "Bearer ", "Bearer wrong", "Bearer owner-pass", `Basic ${token}`, token]) {
+      expect(await verify(bad)).toBeNull();
     }
+    env.PUBLIC_APP_URL = "";
+    expect(await verify(`Bearer ${token}`)).toBeNull();
+  });
+
+  it("keeps a token from before scopes, but gives it no access", async () => {
+    const legacy = `mcp_sk_${"a".repeat(48)}`;
+    await saveWorkspaceSecret(d1, env, "MCP_BEARER_TOKEN", legacy);
+    expect(await verify(`Bearer ${legacy}`)).toBeNull();
+    expect(await getCredentialsStatus(d1, env)).toMatchObject({ mcpConfigured: true, mcpScope: null });
+    expect((await getOrCreateMcpToken(d1, env)).token).toBeUndefined();
   });
 });
