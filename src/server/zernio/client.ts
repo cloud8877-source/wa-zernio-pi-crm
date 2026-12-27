@@ -29,6 +29,10 @@ export interface ZernioWebhookHealth {
   webhookId?: string;
   active?: boolean;
   accountFilterOk?: boolean;
+  /** The webhook is subscribed to incoming messages. */
+  receivesMessages?: boolean;
+  /** Left out when no secret was given to compare, or Zernio did not return the one it uses. */
+  secretOk?: boolean;
   failureCount?: number;
   lastFiredAt?: string | null;
   error?: string;
@@ -53,6 +57,7 @@ interface RawWebhook {
   _id?: string;
   name?: string;
   url?: string;
+  secret?: string;
   events?: string[];
   isActive?: boolean;
   accountIds?: string[];
@@ -157,24 +162,13 @@ export class ZernioWhatsAppClient {
   }
 
   async listWebhooks(): Promise<ZernioWebhookInfo[]> {
-    if (this.isPlaceholderKey()) return [];
-    const result = await this.requestJson<{ webhooks?: RawWebhook[] }>("GET", "/webhooks/settings");
-    // Picked field by field, because the raw object carries the signing secret.
-    return (result?.webhooks ?? []).map((webhook) => ({
-      id: webhook._id ?? "",
-      name: webhook.name ?? "",
-      url: webhook.url ?? "",
-      events: webhook.events ?? [],
-      isActive: webhook.isActive !== false,
-      accountIds: webhook.accountIds ?? [],
-      failureCount: webhook.failureCount ?? 0,
-      lastFiredAt: webhook.lastFiredAt ?? null,
-    }));
+    return (await this.listRawWebhooks()).map(describeWebhook);
   }
 
   async getWebhookHealth(
     targetWebhookUrl: string,
     accountId?: string,
+    secret?: string,
   ): Promise<ZernioWebhookHealth> {
     if (this.isPlaceholderKey()) {
       return {
@@ -189,8 +183,9 @@ export class ZernioWhatsAppClient {
       };
     }
     try {
-      const webhook = await this.findWebhook(targetWebhookUrl);
-      if (!webhook) return { ok: true, found: false };
+      const raw = await this.findWebhook(targetWebhookUrl);
+      if (!raw) return { ok: true, found: false };
+      const webhook = describeWebhook(raw);
       const { accountIds } = webhook;
       return {
         ok: true,
@@ -198,6 +193,8 @@ export class ZernioWhatsAppClient {
         webhookId: webhook.id,
         active: webhook.isActive,
         accountFilterOk: !accountId || accountIds.length === 0 || accountIds.includes(accountId),
+        receivesMessages: webhook.events.includes("message.received"),
+        ...(secret && raw.secret ? { secretOk: raw.secret === secret } : {}),
         failureCount: webhook.failureCount,
         lastFiredAt: webhook.lastFiredAt,
       };
@@ -226,7 +223,7 @@ export class ZernioWhatsAppClient {
         existing ? "PUT" : "POST",
         "/webhooks/settings",
         {
-          ...(existing ? { webhookId: existing.id } : {}),
+          ...(existing ? { webhookId: existing._id } : {}),
           name,
           url: webhookUrl,
           secret,
@@ -238,7 +235,7 @@ export class ZernioWhatsAppClient {
       return {
         ok: true,
         action: existing ? "updated" : "created",
-        webhookId: result?.webhook?._id ?? existing?.id,
+        webhookId: result?.webhook?._id ?? existing?._id,
       };
     } catch (error) {
       const message = errorMessage(error);
@@ -246,9 +243,18 @@ export class ZernioWhatsAppClient {
     }
   }
 
-  private async findWebhook(url: string): Promise<ZernioWebhookInfo | undefined> {
+  /** These carry the signing secret, so they must never leave this class. */
+  private async listRawWebhooks(): Promise<RawWebhook[]> {
+    if (this.isPlaceholderKey()) return [];
+    const result = await this.requestJson<{ webhooks?: RawWebhook[] }>("GET", "/webhooks/settings");
+    return result?.webhooks ?? [];
+  }
+
+  private async findWebhook(url: string): Promise<RawWebhook | undefined> {
     const target = normalizeUrl(url);
-    return (await this.listWebhooks()).find((webhook) => normalizeUrl(webhook.url) === target);
+    return (await this.listRawWebhooks()).find(
+      (webhook) => normalizeUrl(webhook.url ?? "") === target,
+    );
   }
 
   private requestJson<T>(
@@ -327,6 +333,20 @@ export class ZernioWhatsAppClient {
       clearTimeout(timer);
     }
   }
+}
+
+/** Picked field by field, because the raw object carries the signing secret. */
+function describeWebhook(webhook: RawWebhook): ZernioWebhookInfo {
+  return {
+    id: webhook._id ?? "",
+    name: webhook.name ?? "",
+    url: webhook.url ?? "",
+    events: webhook.events ?? [],
+    isActive: webhook.isActive !== false,
+    accountIds: webhook.accountIds ?? [],
+    failureCount: webhook.failureCount ?? 0,
+    lastFiredAt: webhook.lastFiredAt ?? null,
+  };
 }
 
 function errorMessage(error: unknown): string {

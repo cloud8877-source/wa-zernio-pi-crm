@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "../db/client";
 import { workspaceSecrets } from "../db/schema";
-import { type AuthEnv, resolveAdminPasscode, verifyPasscode } from "./auth";
+import { type AuthEnv, resolveAdminPasscode } from "./auth";
 
 export const SECRET_KEY_NAMES = [
   "ZERNIO_API_KEY",
@@ -40,7 +40,12 @@ export interface CredentialsStatusSnapshot {
   defaultAccountName: string | null;
   publicWebhookBaseUrl: string | null;
   mcpConfigured: boolean;
+  /** `null` without a token, and for a token from before scopes existed, which grants nothing. */
+  mcpScope: McpScope | null;
 }
+
+/** What an assistant's token may do. See `SETUP_TOOLS` in `mcp/server.ts`. */
+export type McpScope = "setup" | "full";
 
 const PLACEHOLDER_PATTERN =
   /^(zrn|whsec|acc)_(local_placeholder|replace_me)|^oc_sk_replace_me|_(replace_me|placeholder)$/i;
@@ -65,9 +70,13 @@ const fromHex = (hex: string) =>
 const sha256 = async (text: string) =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
 
-/** The key comes from the admin passcode, so changing the passcode makes saved values unreadable. */
+/**
+ * The key comes from the admin passcode, so changing the passcode makes saved values unreadable.
+ * It does not depend on PUBLIC_APP_URL: losing that setting blocks sign-in, not saved credentials.
+ */
 async function encryptionKey(env: AuthEnv): Promise<CryptoKey> {
-  const passcode = resolveAdminPasscode(env).passcode || "local-dev-key";
+  const passcode = env.ADMIN_PASSCODE?.trim();
+  if (!passcode) throw new Error("ADMIN_PASSCODE is not configured");
   const raw = await sha256(`${passcode}:wa-crm-secrets-v1`);
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
@@ -200,6 +209,7 @@ export async function getCredentialsStatus(
     defaultAccountName: valueOf("ZERNIO_DEFAULT_ACCOUNT_NAME") ?? null,
     publicWebhookBaseUrl: valueOf("PUBLIC_WEBHOOK_BASE_URL") ?? null,
     mcpConfigured: stored.has("MCP_BEARER_TOKEN"),
+    mcpScope: scopeOfToken(stored.get("MCP_BEARER_TOKEN")?.value),
   };
 }
 
@@ -210,30 +220,46 @@ export async function resolveEffectiveEnv(d1: D1Database, env: Env): Promise<Env
   return { ...env, ...overlay };
 }
 
-/** `token` is present only when it was just generated; it cannot be read back later. */
+/** The scope is part of the token itself, so the two can never be saved or rotated apart. */
+function scopeOfToken(token: string | undefined): McpScope | null {
+  const scope = /^mcp_(setup|full)_[0-9a-f]{48}$/.exec(token ?? "")?.[1];
+  return (scope as McpScope | undefined) ?? null;
+}
+
+/**
+ * `token` is present only when it was just generated; it cannot be read back later. An existing
+ * token is kept, with the scope it already has, unless `rotate` is set.
+ */
 export async function getOrCreateMcpToken(
   d1: D1Database,
   env: AuthEnv,
-  rotate = false,
-): Promise<{ token?: string; maskedPreview: string; configured: boolean }> {
+  { rotate = false, scope = "setup" }: { rotate?: boolean; scope?: McpScope } = {},
+): Promise<{
+  token?: string;
+  maskedPreview: string;
+  configured: boolean;
+  scope: McpScope | null;
+}> {
   const existing = (await readStoredSecrets(d1, env)).get("MCP_BEARER_TOKEN");
-  if (existing && !rotate) return { maskedPreview: existing.maskedPreview, configured: true };
+  if (existing && !rotate) {
+    const { maskedPreview, value } = existing;
+    return { maskedPreview, configured: true, scope: scopeOfToken(value) };
+  }
 
-  const token = `mcp_sk_${toHex(crypto.getRandomValues(new Uint8Array(24)))}`;
+  const token = `mcp_${scope}_${toHex(crypto.getRandomValues(new Uint8Array(24)))}`;
   await saveWorkspaceSecret(d1, env, "MCP_BEARER_TOKEN", token);
-  return { token, maskedPreview: maskSecret(token), configured: true };
+  return { token, maskedPreview: maskSecret(token), configured: true, scope };
 }
 
-/** Accepts the saved MCP token or the admin passcode. */
-export async function verifyMcpBearerRequest(request: Request, env: Env): Promise<boolean> {
+/**
+ * What the request's token allows, or `null` when it must be refused. Only the generated token
+ * counts: the admin passcode is for people and is never accepted here.
+ */
+export async function verifyMcpBearerRequest(request: Request, env: Env): Promise<McpScope | null> {
   const bearer = /^Bearer\s+(\S.*)$/i.exec(request.headers.get("Authorization")?.trim() ?? "")?.[1];
-  if (!bearer) return false;
+  if (!bearer || !resolveAdminPasscode(env)) return null;
   const token = (await readStoredSecrets(env.DB, env)).get("MCP_BEARER_TOKEN")?.value;
-  const [tokenMatches, passcodeMatches] = await Promise.all([
-    token ? constantTimeEqual(bearer, token) : false,
-    verifyPasscode(bearer, env),
-  ]);
-  return tokenMatches || passcodeMatches;
+  return token && (await constantTimeEqual(bearer, token)) ? scopeOfToken(token) : null;
 }
 
 async function constantTimeEqual(a: string, b: string): Promise<boolean> {

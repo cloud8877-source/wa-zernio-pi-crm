@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SESSION_COOKIE_NAME,
+  authConfigProblem,
   clearAdminSessionCookie,
   createAdminSessionCookie,
   createSessionToken,
@@ -27,31 +28,31 @@ describe("passcode", () => {
     }
   });
 
-  it("falls back to the dev passcode only for a missing or local app URL", async () => {
-    for (const PUBLIC_APP_URL of [undefined, "http://localhost:5173", "http://127.0.0.1:4173"]) {
-      expect(resolveAdminPasscode({ PUBLIC_APP_URL })).toEqual({
-        passcode: "dev-passcode",
-        usingDevFallback: true,
-      });
+  it("fails closed when the passcode or the public URL is missing, even locally", async () => {
+    const url = "https://crm.example.com";
+    for (const broken of [
+      {},
+      { PUBLIC_APP_URL: url },
+      { ADMIN_PASSCODE: "  ", PUBLIC_APP_URL: url },
+      { PUBLIC_APP_URL: "http://localhost:5173" },
+      { ADMIN_PASSCODE: "s3cret-pass" },
+      { ADMIN_PASSCODE: "s3cret-pass", PUBLIC_APP_URL: " " },
+      { ADMIN_PASSCODE: "s3cret-pass", PUBLIC_APP_URL: "not a url" },
+    ]) {
+      expect(resolveAdminPasscode(broken)).toBe("");
+      expect(authConfigProblem(broken)).toMatch(/ADMIN_PASSCODE|PUBLIC_APP_URL/);
+      for (const guess of ["", "dev-passcode", "s3cret-pass"]) {
+        expect(await verifyPasscode(guess, broken)).toBe(false);
+      }
+      const cookie = (await createAdminSessionCookie(env)).split(";")[0];
+      expect(await verifyAdminSession(requestWith(cookie), broken)).toBe(false);
     }
-    expect(await verifyPasscode("dev-passcode", { PUBLIC_APP_URL: "http://localhost:5173" })).toBe(true);
   });
 
-  it("fails closed when the passcode is missing on a non-local URL", async () => {
-    for (const PUBLIC_APP_URL of [
-      "https://crm.example.com",
-      "https://localhost.example.com",
-      "https://example.com/?next=localhost",
-      "not a url",
-    ]) {
-      const broken = { ADMIN_PASSCODE: "  ", PUBLIC_APP_URL };
-      expect(resolveAdminPasscode(broken)).toEqual({ passcode: "", usingDevFallback: false });
-      expect(await verifyPasscode("", broken)).toBe(false);
-      expect(await verifyPasscode("dev-passcode", broken)).toBe(false);
-    }
-    await expect(createSessionToken(unconfigured)).rejects.toThrow();
-    const devToken = await createSessionToken({ PUBLIC_APP_URL: "http://localhost" }, NOW);
-    expect(await verifySessionToken(devToken, unconfigured, NOW)).toBe(false);
+  it("works locally with the passcode from .dev.vars", async () => {
+    const local = { ADMIN_PASSCODE: "change-me", PUBLIC_APP_URL: "http://localhost:5173" };
+    expect(authConfigProblem(local)).toBeNull();
+    expect(await verifyPasscode("change-me", local)).toBe(true);
   });
 });
 

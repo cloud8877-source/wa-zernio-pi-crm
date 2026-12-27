@@ -1,6 +1,5 @@
 export const SESSION_COOKIE_NAME = "wa_crm_session";
 
-const DEV_PASSCODE = "dev-passcode";
 const SESSION_DOMAIN = "wa-crm-session-v1";
 const SESSION_TTL_MS = 7 * 24 * 3600_000;
 
@@ -11,22 +10,27 @@ export interface AuthEnv {
 
 const encoder = new TextEncoder();
 
-function isLocalAppUrl(url: string | undefined): boolean {
-  if (!url?.trim()) return true;
-  try {
-    const { hostname } = new URL(url.trim());
-    return hostname === "localhost" || hostname === "127.0.0.1";
-  } catch {
-    return false;
-  }
+function isWebUrl(url: string | undefined): boolean {
+  const trimmed = url?.trim() ?? "";
+  return /^https?:\/\//i.test(trimmed) && URL.canParse(trimmed);
 }
 
-/** An empty `passcode` means auth is not configured, and every check must fail. */
-export function resolveAdminPasscode(env: AuthEnv): { passcode: string; usingDevFallback: boolean } {
-  const passcode = env.ADMIN_PASSCODE?.trim();
-  if (passcode) return { passcode, usingDevFallback: false };
-  if (isLocalAppUrl(env.PUBLIC_APP_URL)) return { passcode: DEV_PASSCODE, usingDevFallback: true };
-  return { passcode: "", usingDevFallback: false };
+/** Why nobody can sign in, or `null` when both required settings are present. */
+export function authConfigProblem(env: AuthEnv): string | null {
+  const missing = [
+    ...(env.ADMIN_PASSCODE?.trim() ? [] : ["ADMIN_PASSCODE"]),
+    ...(isWebUrl(env.PUBLIC_APP_URL) ? [] : ["PUBLIC_APP_URL"]),
+  ];
+  if (missing.length === 0) return null;
+  return `Sign-in is turned off until ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} set. For local development, copy .dev.vars.example to .dev.vars.`;
+}
+
+/**
+ * Empty when auth is not fully configured, and then every check must fail. There is no built-in
+ * development passcode: local setups use the one in `.dev.vars`.
+ */
+export function resolveAdminPasscode(env: AuthEnv): string {
+  return authConfigProblem(env) ? "" : (env.ADMIN_PASSCODE?.trim() ?? "");
 }
 
 /** Compares SHA-256 digests, so timing reveals neither the content nor the length. */
@@ -52,19 +56,19 @@ async function signExpiry(expMs: string, passcode: string): Promise<string> {
 }
 
 export async function verifyPasscode(input: string, env: AuthEnv): Promise<boolean> {
-  const { passcode } = resolveAdminPasscode(env);
+  const passcode = resolveAdminPasscode(env);
   if (!passcode) return false;
   return constantTimeEqual(input, passcode);
 }
 
-/** Returns `<expMs>.<hexHmac>`. Throws when no passcode is configured. */
+/** Returns `<expMs>.<hexHmac>`. Throws when auth is not fully configured. */
 export async function createSessionToken(
   env: AuthEnv,
   nowMs = Date.now(),
   ttlMs = SESSION_TTL_MS,
 ): Promise<string> {
-  const { passcode } = resolveAdminPasscode(env);
-  if (!passcode) throw new Error("ADMIN_PASSCODE is not configured");
+  const passcode = resolveAdminPasscode(env);
+  if (!passcode) throw new Error(authConfigProblem(env) ?? "Sign-in is not configured");
   const expMs = String(nowMs + ttlMs);
   return `${expMs}.${await signExpiry(expMs, passcode)}`;
 }
@@ -74,7 +78,7 @@ export async function verifySessionToken(
   env: AuthEnv,
   nowMs = Date.now(),
 ): Promise<boolean> {
-  const { passcode } = resolveAdminPasscode(env);
+  const passcode = resolveAdminPasscode(env);
   if (!passcode || !token) return false;
   const match = /^(\d{1,16})\.([0-9a-f]{64})$/.exec(token);
   if (!match) return false;

@@ -9,10 +9,10 @@ import {
 } from "../../db/client";
 import * as schema from "../../db/schema";
 import {
+  authConfigProblem,
   clearAdminSessionCookie,
   createAdminSessionCookie,
   requireAdminRequest,
-  resolveAdminPasscode,
   verifyAdminSession,
   verifyPasscode,
 } from "../auth";
@@ -29,18 +29,31 @@ import {
   searchKbChunksD1,
   upsertKbDocument,
 } from "../kb/ingest";
-import { hasLiveModelCredentials } from "../pi/models";
 import type { AgentReplyDraft } from "../pi/whatsapp-format";
 import {
   type CredentialsStatusSnapshot,
   getCredentialsStatus,
   getOrCreateMcpToken,
   isPlaceholderSecret,
+  type McpScope,
   resolveEffectiveEnv,
   saveWorkspaceSecret,
   SECRET_KEY_NAMES,
   type SecretKeyName,
 } from "../settings-crypto";
+import {
+  appOrigin,
+  assertKnownModel,
+  checkWebhook,
+  connectWhatsAppNumber,
+  type OperatingMode,
+  pauseConcierge,
+  readSetupReadiness,
+  saveCredentials,
+  type SetupReadiness,
+  updateConcierge,
+  webhookUrlFor,
+} from "../setup";
 import {
   type ZernioAccount,
   type ZernioWebhookHealth,
@@ -61,15 +74,12 @@ export interface EnrichedConversationRow extends ConversationRow {
   contactLastInboundAt: number | null;
 }
 
-export interface SetupReadinessSummary {
+export interface SetupReadinessSummary extends SetupReadiness {
   stepsCompleted: number;
   totalSteps: number;
-  zernioReady: boolean;
-  whatsappConnected: boolean;
-  webhookReady: boolean;
-  aiReady: boolean;
   kbReady: boolean;
-  operatingMode: "off" | "test" | "live";
+  /** The saved choice. Nothing is answered while `globalPaused` is true, whatever this says. */
+  operatingMode: OperatingMode;
 }
 
 export interface SettingsHubData {
@@ -78,6 +88,7 @@ export interface SettingsHubData {
   credentials: CredentialsStatusSnapshot;
   webhookUrl: string;
   mcpUrl: string;
+  /** Always false: there is no built-in development passcode any more. */
   usingDevPasscode: boolean;
 }
 
@@ -117,16 +128,7 @@ function getRequestOrigin(request: Request, envObj: Env): string {
   }
 }
 
-function buildWebhookUrl(publicBaseUrl: string | null | undefined, origin: string): string {
-  const base = (publicBaseUrl?.trim() || origin).replace(/\/+$/, "");
-  return `${base}/api/webhooks/zernio`;
-}
-
-function generateWebhookSecret(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `whsec_${hex}`;
-}
+const webhookOrigin = (request: Request) => appOrigin(env, getRequestOrigin(request, env));
 
 function redactText(text: string, secret?: string): string {
   let out = text.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]");
@@ -136,22 +138,11 @@ function redactText(text: string, secret?: string): string {
   return out;
 }
 
-function assertValidBaseUrl(value: string): void {
-  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
-    throw new Error("Public webhook base URL must start with https:// or http:// (e.g. https://your-app.workers.dev).");
-  }
-}
-
 export const getAuthSessionFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ authenticated: boolean; usingDevFallback: boolean }> => {
-    const request = getRequest();
-    const [authenticated, resolved] = await Promise.all([
-      verifyAdminSession(request, env),
-      Promise.resolve(resolveAdminPasscode(env)),
-    ]);
     return {
-      authenticated,
-      usingDevFallback: resolved.usingDevFallback,
+      authenticated: await verifyAdminSession(getRequest(), env),
+      usingDevFallback: false,
     };
   },
 );
@@ -159,6 +150,8 @@ export const getAuthSessionFn = createServerFn({ method: "GET" }).handler(
 export const loginWithPasscodeFn = createServerFn({ method: "POST" })
   .validator((input: { passcode: string }) => input)
   .handler(async ({ data }): Promise<{ ok: boolean; error?: string }> => {
+    const problem = authConfigProblem(env);
+    if (problem) return { ok: false, error: problem };
     const passcode = typeof data?.passcode === "string" ? data.passcode : "";
     const valid = await verifyPasscode(passcode, env);
     if (!valid) {
@@ -178,7 +171,8 @@ export const logoutAdminFn = createServerFn({ method: "POST" }).handler(
 
 export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<DashboardOverview> => {
-    await requireAdminRequest(getRequest(), env);
+    const request = getRequest();
+    await requireAdminRequest(request, env);
     const db = getDb(env.DB);
 
     const [
@@ -188,8 +182,6 @@ export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
       kbDocuments,
       profile,
       globalPausedRaw,
-      credentials,
-      effEnv,
     ] = await Promise.all([
       db
         .select()
@@ -209,9 +201,8 @@ export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
         .limit(100),
       ensureDefaultAgentProfile(env.DB),
       env.CACHE_KV.get("global:ai_paused"),
-      getCredentialsStatus(env.DB, env),
-      resolveEffectiveEnv(env.DB, env),
     ]);
+    const readiness = await readSetupReadiness(env, webhookOrigin(request), profile);
 
     const contactMap = new Map(contactRows.map((c) => [c.id, c]));
     const enriched: EnrichedConversationRow[] = conversations.map((c) => {
@@ -225,34 +216,21 @@ export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
       };
     });
 
-    const zernioReady = !credentials.keys.ZERNIO_API_KEY.isPlaceholder;
-    const whatsappConnected =
-      zernioReady && !credentials.keys.ZERNIO_DEFAULT_ACCOUNT_ID.isPlaceholder;
-    const webhookReady =
-      whatsappConnected && !credentials.keys.ZERNIO_WEBHOOK_SECRET.isPlaceholder;
-    const aiReady =
-      hasLiveModelCredentials(effEnv, profile.primaryProvider) ||
-      ["opencode-go", "anthropic", "openai", "google"].some((provider) =>
-        hasLiveModelCredentials(effEnv, provider),
-      );
     const kbReady = kbDocuments.some((d) => d.status === "ready");
     const stepsCompleted = [
-      zernioReady,
-      whatsappConnected,
-      webhookReady,
-      aiReady,
+      readiness.zernioReady,
+      readiness.whatsappConnected,
+      readiness.webhookReady,
+      readiness.aiReady,
       kbReady,
     ].filter(Boolean).length;
 
     const setup: SetupReadinessSummary = {
+      ...readiness,
       stepsCompleted,
       totalSteps: 5,
-      zernioReady,
-      whatsappConnected,
-      webhookReady,
-      aiReady,
       kbReady,
-      operatingMode: profile.operatingMode ?? "live",
+      operatingMode: profile.operatingMode,
     };
 
     return {
@@ -607,82 +585,97 @@ export const saveAgentProfileFn = createServerFn({ method: "POST" })
   .validator(
     (input: {
       systemPrompt: string;
-      primaryProvider: string;
-      primaryModel: string;
-      fallbackProvider: string;
-      fallbackModel: string;
+      /** Ignored, like the other model fields. Models are saved with `saveModelRoutingFn`. */
+      primaryProvider?: string;
+      primaryModel?: string;
+      fallbackProvider?: string;
+      fallbackModel?: string;
       debounceMs: number;
       ragNamespace?: string;
       globalPaused: boolean;
-      operatingMode?: "off" | "test" | "live";
+      operatingMode?: OperatingMode;
+      /** Required to start answering every customer, including after a pause. */
+      confirmLive?: boolean;
       testPhones?: string[];
       handoverMessage?: string;
       quietHours?: number;
     }) => input,
   )
   .handler(async ({ data }): Promise<{ ok: true }> => {
-    await requireAdminRequest(getRequest(), env);
-    const db = getDb(env.DB);
+    const request = getRequest();
+    await requireAdminRequest(request, env);
     const existing = await ensureDefaultAgentProfile(env.DB);
 
-    const debounceMs = Number.isFinite(data.debounceMs)
-      ? Math.min(15_000, Math.max(250, Math.round(data.debounceMs)))
-      : existing.debounceMs;
+    const requestedMode = data.operatingMode ?? existing.operatingMode;
+    if (!schema.agentProfiles.operatingMode.enumValues.includes(requestedMode)) {
+      throw new Error("Choose Off, Test or Live.");
+    }
+    if (data.testPhones !== undefined && !Array.isArray(data.testPhones)) {
+      throw new Error("Test phone numbers must be a list.");
+    }
 
-    const operatingMode: "off" | "test" | "live" =
-      data.operatingMode === "off" ||
-      data.operatingMode === "test" ||
-      data.operatingMode === "live"
-        ? data.operatingMode
-        : existing.operatingMode;
-
-    const testPhonesJson = Array.isArray(data.testPhones)
-      ? JSON.stringify(
-          Array.from(
-            new Set(
-              data.testPhones
-                .map((p) => p.trim())
-                .filter((p) => p.replace(/\D/g, "").length >= 7),
-            ),
-          ),
-        )
-      : existing.testPhonesJson;
-
-    const handoverMessage =
-      typeof data.handoverMessage === "string" && data.handoverMessage.trim()
-        ? data.handoverMessage.trim().slice(0, 1000)
-        : existing.handoverMessage;
-
-    const quietHours =
-      typeof data.quietHours === "number" && Number.isFinite(data.quietHours)
-        ? Math.min(168, Math.max(0, Math.round(data.quietHours)))
-        : existing.quietHours;
-
-    const shouldPause = Boolean(data.globalPaused) || operatingMode === "off";
-
-    await Promise.all([
-      db
-        .update(schema.agentProfiles)
-        .set({
-          systemPrompt: data.systemPrompt.trim() || existing.systemPrompt,
-          primaryProvider: data.primaryProvider.trim() || existing.primaryProvider,
-          primaryModel: data.primaryModel.trim() || existing.primaryModel,
-          fallbackProvider: data.fallbackProvider.trim() || existing.fallbackProvider,
-          fallbackModel: data.fallbackModel.trim() || existing.fallbackModel,
-          debounceMs,
-          ragNamespace: data.ragNamespace?.trim() || "default",
-          operatingMode,
-          testPhonesJson,
-          handoverMessage,
-          quietHours,
-          updatedAt: Date.now(),
-        })
-        .where(eq(schema.agentProfiles.id, existing.id)),
-      env.CACHE_KV.put("global:ai_paused", shouldPause ? "true" : "false"),
-    ]);
-
+    await updateConcierge(
+      env,
+      webhookOrigin(request),
+      {
+        systemPrompt: data.systemPrompt?.trim() || existing.systemPrompt,
+        debounceMs: Number.isFinite(data.debounceMs)
+          ? Math.min(15_000, Math.max(250, Math.round(data.debounceMs)))
+          : existing.debounceMs,
+        ragNamespace:
+          data.ragNamespace === undefined
+            ? existing.ragNamespace
+            : data.ragNamespace.trim() || "default",
+        operatingMode: data.globalPaused ? "off" : requestedMode,
+        testPhones: data.testPhones,
+        handoverMessage:
+          typeof data.handoverMessage === "string" && data.handoverMessage.trim()
+            ? data.handoverMessage.trim().slice(0, 1000)
+            : existing.handoverMessage,
+        quietHours:
+          typeof data.quietHours === "number" && Number.isFinite(data.quietHours)
+            ? Math.min(168, Math.max(0, Math.round(data.quietHours)))
+            : existing.quietHours,
+      },
+      data.confirmLive === true,
+    );
     return { ok: true };
   });
+
+/** Changes only the models. The operating mode and every other setting stay as they are. */
+export const saveModelRoutingFn = createServerFn({ method: "POST" })
+  .validator(
+    (input: {
+      primaryProvider: string;
+      primaryModel: string;
+      fallbackProvider: string;
+      fallbackModel: string;
+    }) => input,
+  )
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const request = getRequest();
+    await requireAdminRequest(request, env);
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const models = {
+      primaryProvider: text(data?.primaryProvider),
+      primaryModel: text(data?.primaryModel),
+      fallbackProvider: text(data?.fallbackProvider),
+      fallbackModel: text(data?.fallbackModel),
+    };
+    assertKnownModel(env, models.primaryProvider, models.primaryModel);
+    assertKnownModel(env, models.fallbackProvider, models.fallbackModel);
+    await updateConcierge(env, webhookOrigin(request), models);
+    return { ok: true };
+  });
+
+/** Turns automatic replies off for everyone. */
+export const pauseAiFn = createServerFn({ method: "POST" }).handler(
+  async (): Promise<{ ok: true }> => {
+    await requireAdminRequest(getRequest(), env);
+    await pauseConcierge(env);
+    return { ok: true };
+  },
+);
 
 export const runPlaygroundSimulationFn = createServerFn({
   method: "POST",
@@ -741,17 +734,15 @@ export const getSettingsHubFn = createServerFn({ method: "GET" }).handler(
     ]);
 
     const origin = getRequestOrigin(request, env);
-    const webhookUrl = buildWebhookUrl(credentials.publicWebhookBaseUrl, origin);
+    const webhookUrl = webhookUrlFor(credentials.publicWebhookBaseUrl, webhookOrigin(request));
     const mcpUrl = `${origin.replace(/\/+$/, "")}/mcp`;
-    const usingDevPasscode = resolveAdminPasscode(env).usingDevFallback;
-
     return {
       profile,
       globalPaused: globalPausedRaw === "true",
       credentials,
       webhookUrl,
       mcpUrl,
-      usingDevPasscode,
+      usingDevPasscode: false,
     };
   },
 );
@@ -760,24 +751,16 @@ export const saveCredentialsFn = createServerFn({ method: "POST" })
   .validator((input: Partial<Record<SecretKeyName, string | null>>) => input)
   .handler(
     async ({ data }): Promise<{ ok: true; credentials: CredentialsStatusSnapshot }> => {
-      await requireAdminRequest(getRequest(), env);
-
-      const allowedKeys = new Set<string>(SECRET_KEY_NAMES);
-      const entries = Object.entries(data ?? {}).filter(
-        ([key, value]) => allowedKeys.has(key) && value !== undefined,
-      ) as Array<[SecretKeyName, string | null]>;
-
-      const publicBase = data?.PUBLIC_WEBHOOK_BASE_URL?.trim();
-      if (publicBase) {
-        assertValidBaseUrl(publicBase);
-      }
-
-      for (const [keyName, value] of entries) {
-        await saveWorkspaceSecret(env.DB, env, keyName, value);
-      }
-
-      const credentials = await getCredentialsStatus(env.DB, env);
-      return { ok: true, credentials };
+      const request = getRequest();
+      await requireAdminRequest(request, env);
+      const known = Object.fromEntries(
+        SECRET_KEY_NAMES.filter((keyName) => data?.[keyName] !== undefined).map((keyName) => [
+          keyName,
+          data[keyName],
+        ]),
+      );
+      await saveCredentials(env, webhookOrigin(request), known);
+      return { ok: true, credentials: await getCredentialsStatus(env.DB, env) };
     },
   );
 
@@ -822,105 +805,38 @@ export const connectZernioNumberFn = createServerFn({ method: "POST" })
       const request = getRequest();
       await requireAdminRequest(request, env);
 
-      const origin = getRequestOrigin(request, env);
-      const accountId = data.accountId?.trim() ?? "";
-      if (!accountId) {
-        const existingCreds = await getCredentialsStatus(env.DB, env);
+      const origin = webhookOrigin(request);
+      if (!data.accountId?.trim()) {
+        const { publicWebhookBaseUrl } = await getCredentialsStatus(env.DB, env);
         return {
           ok: false,
-          webhookUrl: buildWebhookUrl(existingCreds.publicWebhookBaseUrl, origin),
+          webhookUrl: webhookUrlFor(publicWebhookBaseUrl, origin),
           webhookHealth: { ok: false, found: false, error: "Select a WhatsApp number first." },
           error: "Select a WhatsApp Business number before connecting.",
         };
       }
 
-      const trimmedBase = data.publicBaseUrl?.trim();
-      if (trimmedBase) {
-        assertValidBaseUrl(trimmedBase);
-        await saveWorkspaceSecret(env.DB, env, "PUBLIC_WEBHOOK_BASE_URL", trimmedBase);
-      }
-
-      await saveWorkspaceSecret(env.DB, env, "ZERNIO_DEFAULT_ACCOUNT_ID", accountId);
-      await saveWorkspaceSecret(
-        env.DB,
-        env,
-        "ZERNIO_DEFAULT_ACCOUNT_NAME",
-        data.accountName?.trim() || null,
-      );
-
-      const effEnv = await resolveEffectiveEnv(env.DB, env);
-      let secret = data.webhookSecret?.trim() || effEnv.ZERNIO_WEBHOOK_SECRET?.trim() || "";
-      if (isPlaceholderSecret(secret)) {
-        secret = generateWebhookSecret();
-        await saveWorkspaceSecret(env.DB, env, "ZERNIO_WEBHOOK_SECRET", secret);
-      } else if (data.webhookSecret?.trim()) {
-        await saveWorkspaceSecret(env.DB, env, "ZERNIO_WEBHOOK_SECRET", secret);
-      }
-
-      const updatedCreds = await getCredentialsStatus(env.DB, env);
-      const webhookUrl = buildWebhookUrl(
-        trimmedBase || updatedCreds.publicWebhookBaseUrl,
-        origin,
-      );
-
-      const client = new ZernioWhatsAppClient(effEnv.ZERNIO_API_KEY ?? "");
-      const connection = await client.connectWebhook({
-        webhookUrl,
-        secret,
-        accountId,
-      });
-      const webhookHealth = await client.getWebhookHealth(webhookUrl, accountId);
-
-      if (!connection.ok) {
-        return {
-          ok: false,
-          webhookUrl,
-          webhookHealth,
-          error: redactText(connection.error, secret),
-        };
-      }
-
-      return {
-        ok: true,
-        action: connection.action,
-        webhookUrl,
-        webhookHealth,
-      };
+      const { connection, webhookUrl, health } = await connectWhatsAppNumber(env, origin, data);
+      return connection.ok
+        ? { ok: true, action: connection.action, webhookUrl, webhookHealth: health }
+        : { ok: false, webhookUrl, webhookHealth: health, error: connection.error };
     },
   );
 
 export const checkZernioWebhookHealthFn = createServerFn({ method: "POST" })
   .validator((input: { publicBaseUrl?: string }) => input)
   .handler(
-    async ({ data }): Promise<ZernioWebhookHealth & { webhookUrl: string }> => {
+    async ({
+      data,
+    }): Promise<ZernioWebhookHealth & { webhookUrl: string; verified: boolean }> => {
       const request = getRequest();
       await requireAdminRequest(request, env);
-
-      const [effEnv, credentials] = await Promise.all([
-        resolveEffectiveEnv(env.DB, env),
-        getCredentialsStatus(env.DB, env),
-      ]);
-
-      const origin = getRequestOrigin(request, env);
-      const baseOverride = data.publicBaseUrl?.trim();
-      if (baseOverride) {
-        assertValidBaseUrl(baseOverride);
-      }
-      const webhookUrl = buildWebhookUrl(
-        baseOverride || credentials.publicWebhookBaseUrl,
-        origin,
+      const { health, verified, webhookUrl } = await checkWebhook(
+        env,
+        webhookOrigin(request),
+        data?.publicBaseUrl?.trim(),
       );
-
-      const client = new ZernioWhatsAppClient(effEnv.ZERNIO_API_KEY ?? "");
-      const health = await client.getWebhookHealth(
-        webhookUrl,
-        credentials.defaultAccountId ?? undefined,
-      );
-
-      return {
-        ...health,
-        webhookUrl,
-      };
+      return { ...health, verified, webhookUrl };
     },
   );
 
@@ -1046,8 +962,9 @@ export const testAiProviderKeyFn = createServerFn({ method: "POST" })
     }
   });
 
+/** Without `rotate`, an existing token is kept as it is, and `scope` says what it allows. */
 export const generateMcpTokenFn = createServerFn({ method: "POST" })
-  .validator((input: { rotate?: boolean }) => input)
+  .validator((input: { rotate?: boolean; scope?: McpScope }) => input)
   .handler(
     async ({
       data,
@@ -1055,19 +972,31 @@ export const generateMcpTokenFn = createServerFn({ method: "POST" })
       token?: string;
       maskedPreview: string;
       configured: boolean;
+      scope: McpScope | null;
       mcpUrl: string;
     }> => {
       const request = getRequest();
       await requireAdminRequest(request, env);
-
-      const result = await getOrCreateMcpToken(env.DB, env, Boolean(data.rotate));
-      const mcpUrl = `${getRequestOrigin(request, env).replace(/\/+$/, "")}/mcp`;
-      return {
-        ...result,
-        mcpUrl,
-      };
+      const scope = data?.scope ?? "setup";
+      if (scope !== "setup" && scope !== "full") {
+        throw new Error("Choose setup or full access for the assistant.");
+      }
+      const result = await getOrCreateMcpToken(env.DB, env, {
+        rotate: Boolean(data?.rotate),
+        scope,
+      });
+      return { ...result, mcpUrl: `${getRequestOrigin(request, env)}/mcp` };
     },
   );
+
+/** The assistant loses access on its next request. */
+export const revokeMcpTokenFn = createServerFn({ method: "POST" }).handler(
+  async (): Promise<{ ok: true }> => {
+    await requireAdminRequest(getRequest(), env);
+    await saveWorkspaceSecret(env.DB, env, "MCP_BEARER_TOKEN", null);
+    return { ok: true };
+  },
+);
 
 export const getKbDocumentDetailFn = createServerFn({ method: "GET" })
   .validator((docId: string) => docId)

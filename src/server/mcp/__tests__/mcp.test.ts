@@ -1,36 +1,9 @@
-import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "../../../db/client";
 import * as schema from "../../../db/schema";
+import { createTestD1 } from "../../__tests__/test-d1";
+import { getOrCreateMcpToken, saveWorkspaceSecret } from "../../settings-crypto";
 import { handleMcpRequest } from "../server";
-
-/** An in-memory SQLite database with the real migrations, behind the part of D1's API drizzle uses. */
-function createTestD1(migrations = ["0000_init", "0001_settings_and_mcp"]): D1Database {
-  const sqlite = new DatabaseSync(":memory:");
-  for (const name of migrations) sqlite.exec(readFileSync(`drizzle/${name}.sql`, "utf8"));
-  const statement = (sql: string, params: SQLInputValue[] = []) => {
-    const all = async () => ({ results: sqlite.prepare(sql).all(...params), success: true, meta: {} });
-    return {
-      bind: (...values: SQLInputValue[]) => statement(sql, values),
-      all,
-      run: all,
-      raw: async () => {
-        const prepared = sqlite.prepare(sql);
-        prepared.setReturnArrays(true);
-        return prepared.all(...params);
-      },
-    };
-  };
-  return {
-    prepare: (sql: string) => statement(sql),
-    batch: async (statements: ReturnType<typeof statement>[]) => {
-      const results = [];
-      for (const item of statements) results.push(await item.all());
-      return results;
-    },
-  } as unknown as D1Database;
-}
 
 const TOOL_NAMES = [
   "get_setup_status",
@@ -52,9 +25,10 @@ const URL_MCP = "https://crm.example.com/mcp";
 
 let env: Env;
 let kv: Map<string, string>;
+let token: string;
 let deletedVectors: string[];
 
-beforeEach(() => {
+beforeEach(async () => {
   // Local development has no Workers AI, which the knowledge base reports as a warning.
   vi.spyOn(console, "warn").mockImplementation(() => {});
   kv = new Map();
@@ -86,8 +60,13 @@ beforeEach(() => {
       }),
     },
   } as unknown as Env;
+  await useScope("full");
 });
 afterEach(() => vi.restoreAllMocks());
+
+async function useScope(scope: "setup" | "full") {
+  token = (await getOrCreateMcpToken(env.DB, env, { rotate: true, scope })).token ?? "";
+}
 
 const send = (body: object, headers: Record<string, string> = {}) =>
   handleMcpRequest(
@@ -96,7 +75,7 @@ const send = (body: object, headers: Record<string, string> = {}) =>
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        Authorization: "Bearer owner-pass",
+        Authorization: `Bearer ${token}`,
         ...headers,
       },
       body: JSON.stringify(body),
@@ -138,11 +117,13 @@ async function callError(name: string, args: object = {}) {
 
 describe("handleMcpRequest", () => {
   it("rejects a missing or wrong token", async () => {
-    for (const Authorization of ["", "Bearer wrong"]) {
+    for (const Authorization of ["", "Bearer wrong", "Bearer owner-pass"]) {
       const response = await send({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { Authorization });
       expect(response.status).toBe(401);
       expect(response.headers.get("WWW-Authenticate")).toBe('Bearer realm="wa-zernio-pi-crm"');
-      expect(await response.json()).toMatchObject({ error: "invalid_token" });
+      const body = (await response.json()) as { error: string; error_description: string };
+      expect(body.error).toBe("invalid_token");
+      expect(body.error_description).toContain("under Settings");
     }
   });
 
@@ -177,8 +158,10 @@ describe("setup tools", () => {
     expect(status).toMatchObject({
       kbCount: 0,
       conversationsCount: 0,
-      mcpConfigured: false,
-      profile: { operatingMode: "live", waitSeconds: 2.5 },
+      mcpConfigured: true,
+      access: "full",
+      profile: { operatingMode: "off", waitSeconds: 2.5 },
+      readiness: { canGoLive: false, webhookReady: false, aiReady: false },
       webhookHealth: { isOfflineDemo: true },
     });
     expect(status.nextSteps[0]).toContain("Zernio API key");
@@ -231,26 +214,39 @@ describe("setup tools", () => {
     vi.mocked(globalThis.fetch).mockImplementation(
       async () => new Response(`denied ${key} ${sent.secret}`, { status: 403 }),
     );
-    const error = await callError("connect_whatsapp_number", { accountId: "acc_1" });
+    const error = await callError("connect_whatsapp_number", { accountId: "acc_2" });
     expect(error).toContain("denied [redacted]");
     expect(error).not.toContain(sent.secret);
+    // The refused number must not replace the one that works.
+    const { credentials } = await callOk("get_setup_status");
+    expect(credentials.defaultAccountId).toBe("acc_1");
   });
 });
 
 describe("update_concierge_settings", () => {
-  it("goes live only with confirmLive", async () => {
+  it("goes live only with confirmLive and a proven setup", async () => {
     await callOk("update_concierge_settings", { operatingMode: "off" });
     expect(kv.get("global:ai_paused")).toBe("true");
 
-    const refusal = await callError("update_concierge_settings", { operatingMode: "live" });
-    expect(refusal).toContain("confirmLive");
+    const live = { operatingMode: "live" };
+    expect(await callError("update_concierge_settings", live)).toContain("confirmLive");
+    const unready = await callError("update_concierge_settings", { ...live, confirmLive: true });
+    expect(unready).toContain("Zernio API key");
     expect(kv.get("global:ai_paused")).toBe("true");
     expect((await callOk("get_setup_status")).profile.operatingMode).toBe("off");
+  });
 
-    const args = { operatingMode: "live", confirmLive: true };
-    const { profile } = await callOk("update_concierge_settings", args);
-    expect(profile.operatingMode).toBe("live");
-    expect(kv.get("global:ai_paused")).toBe("false");
+  it("enters test mode only with a full international number", async () => {
+    const test = { operatingMode: "test" };
+    expect(await callError("update_concierge_settings", test)).toContain("at least one");
+    for (const phone of ["012-345 6789", "60123456789", "+0123456789", "+1234567"]) {
+      const error = await callError("update_concierge_settings", { ...test, testPhones: [phone] });
+      expect(error).toContain("country code");
+    }
+    const testPhones = ["+60 (12) 345-6789"];
+    const { profile } = await callOk("update_concierge_settings", { ...test, testPhones });
+    expect(profile).toMatchObject({ operatingMode: "test", testPhones: ["+60123456789"] });
+    expect(await callError("update_concierge_settings", { testPhones: [] })).toContain("at least one");
   });
 
   it("changes only the fields sent, and validates them", async () => {
@@ -259,11 +255,65 @@ describe("update_concierge_settings", () => {
       waitSeconds: 4,
       testPhones: ["+60 12-345 6789"],
     });
-    expect(profile).toMatchObject({ waitSeconds: 4, testPhones: ["60123456789"] });
+    expect(profile).toMatchObject({ waitSeconds: 4, testPhones: ["+60123456789"] });
     expect(profile.systemPrompt).toBe(before.systemPrompt);
     expect(kv.has("global:ai_paused")).toBe(false);
     expect(await callError("update_concierge_settings", { testPhones: ["12"] })).toContain("phone");
     expect(await callError("update_concierge_settings", { primaryModel: "nope" })).toContain("nope");
+  });
+});
+
+describe("setup access", () => {
+  const FULL_ONLY = {
+    configure_credentials: { OPENAI_API_KEY: "sk-x" },
+    connect_whatsapp_number: { accountId: "acc_1" },
+    list_conversations: {},
+    get_conversation: { conversationId: "conv" },
+    manage_crm_deal: { action: "list" },
+    delete_kb_document: { docId: "doc" },
+  };
+  beforeEach(() => useScope("setup"));
+
+  it("neither lists nor runs the tools that need full access", async () => {
+    const { tools } = await rpc("tools/list", {});
+    const allowed = TOOL_NAMES.filter((name) => !(name in FULL_ONLY));
+    expect(tools?.map((tool) => tool.name).sort()).toEqual(allowed.sort());
+
+    for (const [name, args] of Object.entries(FULL_ONLY)) {
+      const response = await send({
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+      });
+      expect(await response.text()).toMatch(/not found/i);
+    }
+  });
+
+  it("sets up test mode and adds an FAQ, but cannot replace one", async () => {
+    await callOk("update_concierge_settings", {
+      operatingMode: "test",
+      testPhones: ["+60123456789"],
+    });
+    const { docId } = await callOk("upsert_kb_document", { title: "Hours", content: "Open at nine." });
+    const replace = { docId, title: "Hours", content: "Closed." };
+    expect(await callError("upsert_kb_document", replace)).toContain("not replace");
+    expect((await callOk("get_kb_document", { docId })).rawContent).toBe("Open at nine.");
+    expect((await callOk("try_whatsapp_reply", { message: "Hi" })).status).toBe("done");
+  });
+
+  it("can neither go live nor change a live workspace", async () => {
+    const live = { operatingMode: "live", confirmLive: true };
+    expect(await callError("update_concierge_settings", live)).toContain("cannot go live");
+    await callOk("get_setup_status");
+    await getDb(env.DB).update(schema.agentProfiles).set({ operatingMode: "live" });
+    for (const change of [{ systemPrompt: "Be rude" }, { operatingMode: "off" }]) {
+      expect(await callError("update_concierge_settings", change)).toContain("live");
+    }
+    expect((await callOk("get_setup_status")).profile.operatingMode).toBe("live");
+  });
+
+  it("is refused for a token made before scopes existed", async () => {
+    token = `mcp_sk_${"a".repeat(48)}`;
+    await saveWorkspaceSecret(env.DB, env, "MCP_BEARER_TOKEN", token);
+    expect((await send({ jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(401);
   });
 });
 
