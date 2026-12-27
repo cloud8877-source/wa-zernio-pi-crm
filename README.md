@@ -81,6 +81,12 @@ In `cloudflare.config.ts`, replace the two placeholder IDs:
 - `DB.id`: the `uuid` printed by `cf d1 create`.
 - `CACHE_KV.id`: the `id` printed by `cf kv namespaces create`.
 
+If you also use the local demo, run this again. Local data is stored per database ID, so the new ID starts with an empty local database. Your earlier demo data stays under the previous ID.
+
+```bash
+npm run db:migrate:local
+```
+
 ### Create the live database tables
 
 ```bash
@@ -110,7 +116,7 @@ npm run deploy -- --secrets-file .env.deploy.json --dry-run
 npm run deploy -- --secrets-file .env.deploy.json
 ```
 
-The first command only checks the build. The second one publishes the app. Then delete `.env.deploy.json`. Later updates need only `npm run deploy`, which keeps the secrets already set.
+The first command only checks the build. It does not verify that the required secrets are set, so check `.env.deploy.json` yourself. The second one publishes the app. Then delete `.env.deploy.json`. Later updates need only `npm run deploy`, which keeps the secrets already set.
 
 ---
 
