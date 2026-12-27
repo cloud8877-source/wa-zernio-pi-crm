@@ -139,6 +139,31 @@ describe("operating mode", () => {
     expect(kv.get("global:ai_paused")).toBe("true");
   });
 
+  it("rejects a stale unconfirmed Live save after, or during, a pause", async () => {
+    await makeReady();
+    await goLive();
+    // A page opened while Live still sends Live, without a new confirmation.
+    const staleSave = () => save({ operatingMode: "live", systemPrompt: "Stale." });
+    const expectOff = async () =>
+      expect(await overview()).toMatchObject({
+        profile: { operatingMode: "off", systemPrompt: "Help." }, globalPaused: true,
+      });
+    await app.pauseAiFn();
+    await expect(staleSave()).rejects.toThrow("Confirm");
+    await expectOff();
+
+    await save({ operatingMode: "test" });
+    recordTest();
+    await goLive();
+    // This time the pause lands after the save has already read the workspace as Live.
+    vi.spyOn(env.CACHE_KV, "get").mockImplementationOnce((async () => {
+      await app.pauseAiFn();
+      return "false";
+    }) as never);
+    await expect(staleSave()).rejects.toThrow("changed while saving");
+    await expectOff();
+  });
+
   it("lets a pause win over a Live save that is still being checked", async () => {
     await makeReady();
     const reply = vi.mocked(fetch).getMockImplementation()!;

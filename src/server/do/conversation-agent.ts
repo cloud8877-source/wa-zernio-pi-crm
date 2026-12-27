@@ -1,12 +1,27 @@
 import { DurableObject } from "cloudflare:workers";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { PiHarness } from "agents/harness/pi";
-import { Lifecycle, type LifecycleJobContext } from "agents/lifecycle";
-import { and, asc, eq } from "drizzle-orm";
+import { PiHarness, type PiModel } from "agents/harness/pi";
+import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
+import { asc, eq } from "drizzle-orm";
 import { ensureDefaultAgentProfile, getDb } from "../../db/client";
 import * as schema from "../../db/schema";
+import { type GateState, quietHoursElapsed, replyDenial } from "../delivery/gate";
+import {
+  type InboundMessageItem,
+  markPendingHuman,
+  recordInbound,
+} from "../delivery/inbound-store";
+import {
+  DeliveryLedger,
+  type DraftOrigin,
+  type InboundEvent,
+  originsOf,
+  type Turn,
+} from "../delivery/ledger";
+import { isZernioOfflineKey, postToZernio, sendZernioMessage } from "../delivery/zernio-send";
 import {
   buildWhatsAppCrmExtension,
+  type LiveDelivery,
   searchKbFallbackD1,
   turnScopeStorage,
   type SandboxCrmDiff,
@@ -22,17 +37,7 @@ import {
 } from "../pi/whatsapp-format";
 import { resolveEffectiveEnv } from "../settings-crypto";
 
-export interface InboundMessageItem {
-  eventId: string;
-  conversationId: string;
-  accountId: string;
-  waPhone: string;
-  displayName?: string | null;
-  messageType: string;
-  text: string;
-  mediaR2Key?: string | null;
-  receivedAt?: number;
-}
+export type { InboundMessageItem };
 
 export interface PlaygroundRunRequest {
   message: string;
@@ -56,123 +61,68 @@ export interface PlaygroundRunResult {
   toolTraces: ToolTraceEntry[];
 }
 
-type BurstRow = {
-  id: number;
-  event_id: string;
-  conversation_id: string;
-  account_id: string;
-  wa_phone: string;
-  display_name: string | null;
-  message_type: string;
-  text_body: string;
-  media_r2_key: string | null;
-  received_at: number;
-};
-
-interface FlushBurstPayload {
-  conversationId: string;
-  contactId: string;
-  accountId: string;
-}
-
-const ZERNIO_API_BASE = "https://zernio.com/api";
-const ZERNIO_TIMEOUT_MS = 15_000;
+const FLUSH_JOB_ID = "wa-burst-flush";
 const MAX_BURST_DELAY_MS = 10_000;
+/** Runs of one turn, counting those cut short by a crash or an outage, before a person takes over. */
+const MAX_TURN_ATTEMPTS = 5;
+const MAX_FINALIZE_ATTEMPTS = 100;
+const MODEL_TIMEOUT_MS = 4 * 60_000;
+/** Above the longest turn: two model runs plus sending. */
+const FLUSH_HUNG_TIMEOUT_SECONDS = 15 * 60;
+const DEFAULT_HANDOVER_MESSAGE =
+  "Thanks for your message! A team member will reply to you here shortly.";
 
-function isZernioOfflineKey(apiKey: string | undefined): boolean {
-  if (!apiKey) return true;
-  const trimmed = apiKey.trim();
-  if (!trimmed) return true;
-  const lower = trimmed.toLowerCase();
+/** Read by the setup checklist as proof that the selected model answered a real test message. */
+const LAST_TEST_KEY = "setup:last_test";
+
+const NO_ANSWER_REASON = "The AI could not answer this message";
+const NOT_SENT_REASON = "The AI reply could not be sent";
+const PARTLY_SENT_REASON = "Only part of the AI reply was sent";
+const UNCONFIRMED_REASON =
+  "Delivery of the AI reply could not be confirmed. Check WhatsApp before replying";
+
+function retryDelayMs(attempts: number): number {
+  return Math.min(5_000 * 2 ** Math.max(0, attempts - 1), 5 * 60_000);
+}
+
+/** `resolveModel` quietly answers with a default when the wanted model does not exist. */
+function isExactModel(resolved: PiModel, provider: string, modelId: string): boolean {
+  if (resolved.id !== modelId.trim()) return false;
+  const wanted = provider.trim().toLowerCase();
   return (
-    lower.startsWith("zrn_local_placeholder") ||
-    lower.startsWith("zrn_replace_me") ||
-    lower.endsWith("_replace_me") ||
-    lower.endsWith("_placeholder")
+    resolved.provider === wanted ||
+    ["cloudflare", "workers-ai", "cloudflare-workers-ai"].includes(wanted)
   );
-}
-
-function redactSecret(text: string, secret: string | undefined): string {
-  let out = text.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]");
-  if (secret && secret.trim().length > 4) {
-    out = out.split(secret.trim()).join("[REDACTED]");
-  }
-  return out;
-}
-
-function matchesTestPhone(waPhone: string, testPhonesJson: string): boolean {
-  const senderDigits = waPhone.replace(/\D/g, "");
-  if (!senderDigits) return false;
-
-  let entries: unknown;
-  try {
-    entries = JSON.parse(testPhonesJson);
-  } catch {
-    return false;
-  }
-  if (!Array.isArray(entries)) return false;
-
-  for (const item of entries) {
-    if (typeof item !== "string") continue;
-    const entryDigits = item.replace(/\D/g, "");
-    if (!entryDigits) continue;
-    if (senderDigits === entryDigits) return true;
-    const trimmedEntry = entryDigits.replace(/^0+/, "");
-    if (entryDigits.length >= 7 && senderDigits.endsWith(entryDigits)) return true;
-    if (senderDigits.length >= 7 && entryDigits.endsWith(senderDigits)) return true;
-    if (trimmedEntry.length >= 7 && senderDigits.endsWith(trimmedEntry)) return true;
-  }
-  return false;
-}
-
-async function shouldSkipBecausePaused(
-  db: ReturnType<typeof getDb>,
-  conv: typeof schema.conversations.$inferSelect | undefined,
-  profile: typeof schema.agentProfiles.$inferSelect,
-): Promise<boolean> {
-  if (!conv?.aiPaused) return false;
-
-  const isManualPause =
-    conv.pausedReason === "Paused manually in CRM" ||
-    conv.pausedReason === "manual_pause";
-
-  if (
-    profile.quietHours > 0 &&
-    !isManualPause &&
-    Date.now() - conv.updatedAt >= profile.quietHours * 3600_000
-  ) {
-    await db
-      .update(schema.conversations)
-      .set({
-        aiPaused: false,
-        status: "open",
-        pausedReason: null,
-        updatedAt: Date.now(),
-      })
-      .where(eq(schema.conversations.id, conv.id));
-    return false;
-  }
-
-  return true;
 }
 
 export class ConversationAgent extends DurableObject<Env> {
   private readonly lifecycle: Lifecycle<Env>;
   private readonly harness: PiHarness;
+  private readonly ledger: DeliveryLedger;
+  private readonly crmExtension: ReturnType<typeof buildWhatsAppCrmExtension>;
   private effectiveEnv: Env;
+  private liveScope: TurnExecutionScope | undefined;
+  private flushing = false;
+  private flushFailures = 0;
+  private enqueueTail: Promise<unknown> = Promise.resolve();
+  private deliverTail: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.effectiveEnv = env;
+    this.ledger = new DeliveryLedger(ctx.storage.sql);
+    this.crmExtension = buildWhatsAppCrmExtension(env, {
+      currentScope: () => this.liveScope,
+      deliver: (scope, bubbles) => this.deliverDraft(scope, bubbles, "model"),
+      noteEscalation: (scope, reason) => {
+        if (scope.turnId) this.ledger.setHandoff(scope.turnId, reason);
+      },
+    });
 
     this.harness = new PiHarness({
       harness: async ({ storage, context, instrument }) => {
         const registry = createRegistry();
-        registry.install(
-          buildWhatsAppCrmExtension(this.env, (conversationId, body) =>
-            this.sendZernioMessage(conversationId, body),
-          ),
-        );
+        registry.install(this.crmExtension);
         return Harness.open(
           storage,
           instrument({
@@ -191,266 +141,115 @@ export class ConversationAgent extends DurableObject<Env> {
   }
 
   async onStart(): Promise<void> {
-    this.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS inbound_burst_buffer (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        event_id TEXT UNIQUE NOT NULL,
-        conversation_id TEXT NOT NULL,
-        account_id TEXT NOT NULL,
-        wa_phone TEXT NOT NULL,
-        display_name TEXT,
-        message_type TEXT NOT NULL,
-        text_body TEXT NOT NULL,
-        media_r2_key TEXT,
-        received_at INTEGER NOT NULL
-      )
-    `);
+    this.ledger.init();
+    if (this.ledger.openTurn() || this.ledger.pendingEvents().length > 0) {
+      await this.ensureFlushJob();
+    }
   }
 
-  private async sendZernioTyping(conversationId: string, accountId: string): Promise<void> {
-    const effEnv = await resolveEffectiveEnv(this.env.DB, this.env);
-    this.effectiveEnv = effEnv;
-    const apiKey = effEnv.ZERNIO_API_KEY;
+  private async sendZernioTyping(
+    apiKey: string,
+    conversationId: string,
+    accountId: string,
+  ): Promise<void> {
     if (isZernioOfflineKey(apiKey)) return;
-
     try {
-      const res = await fetch(
-        `${ZERNIO_API_BASE}/v1/inbox/conversations/${encodeURIComponent(conversationId)}/typing`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey.trim()}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ accountId }),
-          redirect: "manual",
-          signal: AbortSignal.timeout(ZERNIO_TIMEOUT_MS),
-        },
-      );
-      if (res.body) {
-        await res.arrayBuffer().catch(() => {});
-      }
+      const body = JSON.stringify({ accountId });
+      const response = await postToZernio(apiKey, conversationId, "typing", body);
+      await response.body?.cancel();
     } catch {
       // Typing indicators are best-effort; never fail a turn over them.
     }
   }
 
-  private async sendZernioMessage(
-    conversationId: string,
-    body: Record<string, unknown>,
-    idempotencyKey?: string,
-  ): Promise<string> {
-    const effEnv = await resolveEffectiveEnv(this.env.DB, this.env);
-    this.effectiveEnv = effEnv;
-    const apiKey = effEnv.ZERNIO_API_KEY;
-    if (isZernioOfflineKey(apiKey)) {
-      return `local_msg_${crypto.randomUUID()}`;
-    }
-
-    const res = await fetch(
-      `${ZERNIO_API_BASE}/v1/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey.trim()}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey ?? crypto.randomUUID(),
-        },
-        body: JSON.stringify(body),
-        redirect: "manual",
-        signal: AbortSignal.timeout(ZERNIO_TIMEOUT_MS),
-      },
-    );
-
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(`Zernio send rejected unexpected redirect (${res.status})`);
-    }
-
-    const rawBody = await res.text();
-    if (!res.ok) {
-      throw new Error(
-        `Zernio send failed (${res.status}): ${redactSecret(rawBody.slice(0, 300), apiKey)}`,
-      );
-    }
-
-    try {
-      const parsed = JSON.parse(rawBody) as {
-        id?: string;
-        messageId?: string;
-        message?: { id?: string };
-        data?: { id?: string; messageId?: string };
-      };
-      return (
-        parsed.id ||
-        parsed.messageId ||
-        parsed.message?.id ||
-        parsed.data?.id ||
-        parsed.data?.messageId ||
-        `zrn_${crypto.randomUUID()}`
-      );
-    } catch {
-      return `zrn_${crypto.randomUUID()}`;
-    }
+  private async scheduleFlush(time: number): Promise<void> {
+    await this.lifecycle.jobs.push({
+      id: FLUSH_JOB_ID,
+      fn: "flushInboundBurst",
+      time,
+      singleflight: true,
+      hungTimeoutSeconds: FLUSH_HUNG_TIMEOUT_SECONDS,
+    });
   }
 
-  async enqueueInbound(item: InboundMessageItem): Promise<void> {
-    await this.lifecycle.start();
+  private async ensureFlushJob(): Promise<void> {
+    if (!this.lifecycle.jobs.get(FLUSH_JOB_ID)) await this.scheduleFlush(Date.now() + 250);
+  }
 
-    const now = item.receivedAt ?? Date.now();
-    const db = getDb(this.env.DB);
-    const [globalPaused, profile] = await Promise.all([
+  /** Reads everything that decides whether a reply is allowed. D1 is what makes Off immediate. */
+  private async loadGate(conversationId: string): Promise<GateState> {
+    const [effEnv, globalPaused, conversation, profile] = await Promise.all([
+      resolveEffectiveEnv(this.env.DB, this.env),
       this.env.CACHE_KV.get("global:ai_paused"),
+      getDb(this.env.DB).query.conversations.findFirst({
+        where: eq(schema.conversations.id, conversationId),
+      }),
       ensureDefaultAgentProfile(this.env.DB),
     ]);
+    this.effectiveEnv = effEnv;
+    return {
+      globalPaused: globalPaused === "true",
+      profile,
+      conversation,
+      configuredAccountId: effEnv.ZERNIO_DEFAULT_ACCOUNT_ID,
+    };
+  }
 
-    const matchedContact = await db.query.contacts.findFirst({
-      where: and(
-        eq(schema.contacts.zernioAccountId, item.accountId),
-        eq(schema.contacts.waPhone, item.waPhone),
-      ),
-    });
+  /**
+   * Accepts one inbound message. Safe to repeat after any failure: the ledger row is written only
+   * once the inbox has the message, and a message in the ledger is never answered a second time.
+   */
+  async enqueueInbound(
+    item: InboundMessageItem,
+  ): Promise<{ contactId: string | null; receivedAt: number }> {
+    const run = this.enqueueTail.then(() => this.acceptInbound(item));
+    this.enqueueTail = run.catch(() => {});
+    return run;
+  }
 
-    let contactId: string;
-    if (matchedContact) {
-      contactId = matchedContact.id;
-      await db
-        .update(schema.contacts)
-        .set({
-          ...(item.displayName ? { displayName: item.displayName } : {}),
-          lastInboundAt: now,
-          updatedAt: now,
-        })
-        .where(eq(schema.contacts.id, contactId));
-    } else {
-      contactId = `contact_${crypto.randomUUID()}`;
-      await db
-        .insert(schema.contacts)
-        .values({
-          id: contactId,
-          zernioAccountId: item.accountId,
-          waPhone: item.waPhone,
-          displayName: item.displayName ?? null,
-          lastInboundAt: now,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
+  private async acceptInbound(
+    item: InboundMessageItem,
+  ): Promise<{ contactId: string | null; receivedAt: number }> {
+    await this.lifecycle.start();
+
+    const known = this.ledger.event(item.eventId);
+    if (known) {
+      if (known.state === "pending") await this.ensureFlushJob();
+      return { contactId: known.contact_id, receivedAt: known.received_at };
     }
 
-    const existingConv = await db.query.conversations.findFirst({
-      where: eq(schema.conversations.id, item.conversationId),
-    });
-
-    const preview = (item.text || `[${item.messageType}]`).trim().slice(0, 160);
-
-    if (!existingConv) {
-      await db
-        .insert(schema.conversations)
-        .values({
-          id: item.conversationId,
-          contactId,
-          zernioAccountId: item.accountId,
-          status: "open",
-          aiPaused: false,
-          windowExpiringFlag: false,
-          activeProvider: profile.primaryProvider,
-          activeModel: profile.primaryModel,
-          unreadCount: 1,
-          lastMessagePreview: preview,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
-    } else {
-      await db
-        .update(schema.conversations)
-        .set({
-          unreadCount: existingConv.unreadCount + 1,
-          lastMessagePreview: preview,
-          windowExpiringFlag: false,
-          updatedAt: now,
-        })
-        .where(eq(schema.conversations.id, item.conversationId));
-    }
-
-    await db
-      .insert(schema.messagesIndex)
-      .values({
-        id: item.eventId,
-        conversationId: item.conversationId,
-        direction: "in",
-        messageType: item.messageType,
-        bodyPreview: preview,
-        r2MediaKey: item.mediaR2Key ?? null,
-        deliveryStatus: "delivered",
-        createdAt: now,
-      })
-      .onConflictDoNothing();
-
-    // Check operating mode, test-phone filter, and pause / quiet-hours auto-resume after recording CRM state.
-    if (globalPaused === "true" || profile.operatingMode === "off") {
-      return;
-    }
-
+    const gate = await this.loadGate(item.conversationId);
+    const { conversation, profile } = gate;
+    let denial = replyDenial(gate, [item]);
     if (
-      profile.operatingMode === "test" &&
-      !matchesTestPhone(item.waPhone, profile.testPhonesJson)
+      denial === "conversation_paused" &&
+      conversation &&
+      quietHoursElapsed(conversation, profile.quietHours, Date.now())
     ) {
-      return;
+      // Before the message is recorded, because recording it restarts the quiet period.
+      await getDb(this.env.DB)
+        .update(schema.conversations)
+        .set({ aiPaused: false, status: "open", pausedReason: null, updatedAt: Date.now() })
+        .where(eq(schema.conversations.id, conversation.id));
+      denial = null;
     }
 
-    if (await shouldSkipBecausePaused(db, existingConv, profile)) {
-      return;
+    const { contactId } = await recordInbound(this.env.DB, item, profile);
+    this.ledger.addEvent(item, contactId, denial ? "ineligible" : "pending");
+    if (!denial) {
+      const oldest = this.ledger.pendingEvents()[0]?.received_at ?? item.receivedAt;
+      const debounceMs = Math.max(250, profile.debounceMs || 2500);
+      await this.scheduleFlush(Math.min(Date.now() + debounceMs, oldest + MAX_BURST_DELAY_MS));
     }
-
-    this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO inbound_burst_buffer
-       (event_id, conversation_id, account_id, wa_phone, display_name, message_type, text_body, media_r2_key, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      item.eventId,
-      item.conversationId,
-      item.accountId,
-      item.waPhone,
-      item.displayName ?? null,
-      item.messageType,
-      item.text,
-      item.mediaR2Key ?? null,
-      now,
-    );
-
-    const oldestRows = this.ctx.storage.sql
-      .exec<{ oldest: number | null }>(
-        "SELECT MIN(received_at) AS oldest FROM inbound_burst_buffer WHERE conversation_id = ?",
-        item.conversationId,
-      )
-      .toArray();
-    const oldest = oldestRows[0]?.oldest ?? now;
-    const debounceMs = Math.max(250, profile.debounceMs || 2500);
-    const dueTime = Math.min(Date.now() + debounceMs, oldest + MAX_BURST_DELAY_MS);
-
-    await this.lifecycle.jobs.push({
-      id: "wa-burst-flush",
-      fn: "flushInboundBurst",
-      time: dueTime,
-      payload: {
-        conversationId: item.conversationId,
-        contactId,
-        accountId: item.accountId,
-      } satisfies FlushBurstPayload,
-      singleflight: true,
-    });
+    return { contactId, receivedAt: item.receivedAt };
   }
 
   async handleHumanTakeover(conversationId: string, reason = "human_takeover"): Promise<void> {
     await this.lifecycle.start();
-    await this.lifecycle.jobs.cancel("wa-burst-flush");
-    this.ctx.storage.sql.exec(
-      "DELETE FROM inbound_burst_buffer WHERE conversation_id = ?",
-      conversationId,
-    );
-    await this.harness.abort().catch(() => {});
+    // First and synchronous, so that a reply being written cannot be sent from here on.
+    this.ledger.cancelAll();
 
-    const db = getDb(this.env.DB);
-    await db
+    await getDb(this.env.DB)
       .update(schema.conversations)
       .set({
         aiPaused: true,
@@ -459,6 +258,8 @@ export class ConversationAgent extends DurableObject<Env> {
         updatedAt: Date.now(),
       })
       .where(eq(schema.conversations.id, conversationId));
+    await this.harness.abort().catch(() => {});
+    if (this.ledger.openTurn()) await this.ensureFlushJob();
   }
 
   async sendManualHumanReply(
@@ -474,9 +275,19 @@ export class ConversationAgent extends DurableObject<Env> {
 
     const db = getDb(this.env.DB);
     const messageIds: string[] = [];
+    const replyKey = `wa-manual-${crypto.randomUUID()}`;
 
-    for (const bubble of compiled.payloads) {
-      const msgId = await this.sendZernioMessage(conversationId, bubble.body);
+    for (const [index, bubble] of compiled.payloads.entries()) {
+      const result = await sendZernioMessage({
+        apiKey: effEnv.ZERNIO_API_KEY,
+        conversationId,
+        bodyJson: JSON.stringify(bubble.body),
+        idempotencyKey: `${replyKey}-${index}`,
+      });
+      if (result.kind !== "sent") {
+        throw new Error("detail" in result ? result.detail : "Zernio send stopped");
+      }
+      const msgId = result.messageId;
       messageIds.push(msgId);
       await db
         .insert(schema.messagesIndex)
@@ -507,195 +318,368 @@ export class ConversationAgent extends DurableObject<Env> {
     return { messageIds, compiled };
   }
 
-  async onJob({ job }: LifecycleJobContext): Promise<void> {
+  /** Never throws: Lifecycle drops a host job whose attempts all threw, and its messages with it. */
+  async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome | void> {
     if (job.fn !== "flushInboundBurst") return;
+    // A push during a long flush makes the job due again while the first run is still sending.
+    if (this.flushing) return { rescheduleAt: Date.now() + 1_000 };
+    this.flushing = true;
+    try {
+      const rescheduleAt = await this.flush();
+      this.flushFailures = 0;
+      return rescheduleAt === undefined ? undefined : { rescheduleAt };
+    } catch (error) {
+      console.error(
+        "WhatsApp reply postponed:",
+        error instanceof Error ? error.message : "unknown error",
+      );
+      return { rescheduleAt: Date.now() + retryDelayMs(++this.flushFailures) };
+    } finally {
+      this.flushing = false;
+      this.liveScope = undefined;
+    }
+  }
 
-    const payload = job.payload as FlushBurstPayload | undefined;
-    if (!payload?.conversationId) return;
+  /** Works through what is open. Returns when to come back, if something has to be retried. */
+  private async flush(): Promise<number | undefined> {
+    for (;;) {
+      let turn = this.ledger.openTurn();
+      if (!turn) {
+        const pending = this.ledger.pendingEvents();
+        if (pending.length === 0) return undefined;
+        // Messages that arrived meanwhile have their own, later job and may still be followed by more.
+        if ((this.lifecycle.jobs.get(FLUSH_JOB_ID)?.time ?? 0) > Date.now()) return undefined;
 
-    const { conversationId, contactId, accountId } = payload;
-    const db = getDb(this.env.DB);
+        const gate = await this.loadGate(pending[0].conversation_id);
+        if (replyDenial(gate, originsOf(pending))) {
+          this.ledger.markIneligible(pending);
+          continue;
+        }
+        turn = this.ledger.claim(pending);
+        if (!turn) continue;
+      }
 
-    const [effEnv, globalPaused, conv, contact, profile] = await Promise.all([
-      resolveEffectiveEnv(this.env.DB, this.env),
-      this.env.CACHE_KV.get("global:ai_paused"),
-      db.query.conversations.findFirst({
-        where: eq(schema.conversations.id, conversationId),
-      }),
-      db.query.contacts.findFirst({
-        where: eq(schema.contacts.id, contactId),
-      }),
-      ensureDefaultAgentProfile(this.env.DB),
-    ]);
-    this.effectiveEnv = effEnv;
+      const attempts = this.ledger.countAttempt(turn.turn_id);
+      if (turn.state === "running") {
+        const isLastAttempt = attempts >= MAX_TURN_ATTEMPTS;
+        if (this.ledger.outbox(turn.turn_id).length > 0) {
+          // Something was already written for the customer. Finish sending it; never write another.
+          await this.harness.abort().catch(() => {});
+          if (attempts <= MAX_TURN_ATTEMPTS) await this.drainOutbox(turn.turn_id);
+        } else if (attempts > MAX_TURN_ATTEMPTS) {
+          this.ledger.setHandoff(turn.turn_id, NO_ANSWER_REASON);
+        } else {
+          await this.answer(turn, attempts);
+        }
+        if (this.ledger.nextUnsent(turn.turn_id) && !isLastAttempt) {
+          return Date.now() + retryDelayMs(attempts);
+        }
+        this.concludeTurn(turn.turn_id);
+      }
+      await this.finalizeTurn(turn.turn_id, attempts);
+    }
+  }
 
-    const buffered = this.ctx.storage.sql
-      .exec<BurstRow>(
-        "SELECT * FROM inbound_burst_buffer WHERE conversation_id = ? ORDER BY received_at ASC, id ASC",
-        conversationId,
-      )
-      .toArray();
-
-    this.ctx.storage.sql.exec(
-      "DELETE FROM inbound_burst_buffer WHERE conversation_id = ?",
-      conversationId,
-    );
-
-    if (buffered.length === 0) return;
-    if (globalPaused === "true" || profile.operatingMode === "off") return;
-
-    const senderPhone = contact?.waPhone || buffered[buffered.length - 1]?.wa_phone || "";
-    if (
-      profile.operatingMode === "test" &&
-      !matchesTestPhone(senderPhone, profile.testPhonesJson)
-    ) {
+  private async answer(turn: Turn, attempt: number): Promise<void> {
+    const events = this.ledger.turnEvents(turn.turn_id);
+    const last = events[events.length - 1];
+    const gate = await this.loadGate(turn.conversation_id);
+    if (!last || replyDenial(gate, originsOf(events))) {
+      this.ledger.stopTurn(turn.turn_id);
       return;
     }
+    const { profile } = gate;
+    const effEnv = this.effectiveEnv;
+    this.ledger.setPrimaryModel(turn.turn_id, profile.primaryProvider, profile.primaryModel);
 
-    if (await shouldSkipBecausePaused(db, conv, profile)) return;
+    // An earlier run cut off by a crash may still be going in Pi's own store.
+    if (attempt > 1) await this.harness.abort().catch(() => {});
+    await this.sendZernioTyping(effEnv.ZERNIO_API_KEY, turn.conversation_id, turn.account_id);
 
-    await this.sendZernioTyping(conversationId, accountId);
-
-    const combinedMessage = buffered
-      .map((row) => {
-        const mediaNote = row.media_r2_key ? ` [attachment: ${row.media_r2_key}]` : "";
-        return `${row.text_body}${mediaNote}`.trim();
+    const message = events
+      .map((event) => {
+        const text = event.text_body.trim();
+        const media = event.media_r2_key ? `[attachment: ${event.media_r2_key}]` : "";
+        return [text, media].filter(Boolean).join(" ") || `[${event.message_type}]`;
       })
-      .filter((line) => line.length > 0)
       .join("\n");
 
     const modelCollection = buildModelCollection(effEnv);
     const primaryModel = modelCollection.resolveModel(
-      conv?.activeProvider || profile.primaryProvider,
-      conv?.activeModel || profile.primaryModel,
+      profile.primaryProvider,
+      profile.primaryModel,
     );
     const fallbackModel = modelCollection.resolveModel(
       profile.fallbackProvider,
       profile.fallbackModel,
     );
 
-    const { session: rootSession } = await this.harness.root();
-    await rootSession.setModel(primaryModel);
-
     const scope: TurnExecutionScope = {
       systemPrompt: profile.systemPrompt,
       mode: "live",
-      conversationId,
-      contactId,
-      zernioAccountId: accountId,
-      lastInboundAt: contact?.lastInboundAt ?? buffered[buffered.length - 1].received_at,
+      conversationId: turn.conversation_id,
+      contactId: turn.contact_id ?? gate.conversation?.contactId ?? "",
+      zernioAccountId: turn.account_id,
+      lastInboundAt: last.received_at,
       ragNamespace: profile.ragNamespace || "default",
       activeModelLabel: `${primaryModel.provider}/${primaryModel.id}`,
       sentPayloads: [],
       sandboxDiffs: [],
       toolTraces: [],
+      turnId: turn.turn_id,
+      isPrimaryModel: isExactModel(primaryModel, profile.primaryProvider, profile.primaryModel),
     };
+    this.liveScope = scope;
 
-    await turnScopeStorage.run(scope, async () => {
-      const operationId = `burst-${conversationId}-${Date.now()}`;
-      let result: { status: "done" | "unanswered"; text?: string } | undefined;
+    // Once anything was written for the customer, a second model must not write something else.
+    const mayStillAnswer = () =>
+      this.ledger.isRunning(turn.turn_id) && this.ledger.outbox(turn.turn_id).length === 0;
 
-      try {
-        result = await this.harness.prompt(combinedMessage, { operationId });
-      } catch {
-        result = { status: "unanswered" };
-      }
+    const operationId = `turn-${turn.turn_id}-${attempt}`;
+    let answer = await this.askModel(scope, primaryModel, message, operationId);
 
-      const fallbackDiffers =
-        fallbackModel.provider !== primaryModel.provider ||
-        fallbackModel.id !== primaryModel.id;
+    const fallbackDiffers =
+      fallbackModel.provider !== primaryModel.provider || fallbackModel.id !== primaryModel.id;
+    const escalated = () => Boolean(this.ledger.turn(turn.turn_id)?.handoff_reason);
+    if (answer === undefined && fallbackDiffers && mayStillAnswer() && !escalated()) {
+      scope.activeModelLabel = `${fallbackModel.provider}/${fallbackModel.id}`;
+      scope.isPrimaryModel = false;
+      answer = await this.askModel(scope, fallbackModel, message, `${operationId}-fallback`);
+    }
+    if (!mayStillAnswer()) return;
 
-      if ((!result || result.status === "unanswered") && fallbackDiffers) {
-        scope.activeModelLabel = `${fallbackModel.provider}/${fallbackModel.id}`;
-        await rootSession.setModel(fallbackModel);
-        try {
-          result = await this.harness.prompt(combinedMessage, {
-            operationId: `${operationId}-fallback`,
-          });
-        } catch {
-          result = { status: "unanswered" };
-        }
-      }
+    const text = escalated()
+      ? profile.handoverMessage?.trim() || DEFAULT_HANDOVER_MESSAGE
+      : answer;
+    if (!text) return;
+    const compiled = compileWhatsAppPayloads(
+      turn.account_id,
+      { mode: "text", text },
+      scope.lastInboundAt,
+    );
+    await this.deliverDraft(scope, compiled.payloads, escalated() ? "handover" : "model");
+  }
 
-      const escalatedToHuman = scope.toolTraces.some(
-        (t) => t.tool === "crm_escalate_to_human",
-      );
-
-      if (escalatedToHuman && scope.sentPayloads.length === 0) {
-        const handoverText =
-          profile.handoverMessage?.trim() ||
-          "Thanks for your message! A team member will reply to you here shortly.";
-        const compiled = compileWhatsAppPayloads(
-          accountId,
-          { mode: "text", text: handoverText },
-          scope.lastInboundAt,
-        );
-        for (const bubble of compiled.payloads) {
-          const msgId = await this.sendZernioMessage(conversationId, bubble.body);
-          scope.sentPayloads.push(bubble);
-          await db
-            .insert(schema.messagesIndex)
-            .values({
-              id: msgId,
-              conversationId,
-              direction: "out_ai",
-              messageType: bubble.messageType,
-              bodyPreview: bubble.preview,
-              compiledPayloadJson: JSON.stringify(bubble.body),
-              deliveryStatus: "sent",
-              modelUsed: scope.activeModelLabel,
-              createdAt: Date.now(),
-            })
-            .onConflictDoNothing();
-        }
-
-        const lastBubble = compiled.payloads[compiled.payloads.length - 1];
-        if (lastBubble) {
-          await db
-            .update(schema.conversations)
-            .set({
-              lastMessagePreview: lastBubble.preview,
-              updatedAt: Date.now(),
-            })
-            .where(eq(schema.conversations.id, conversationId));
-        }
-      } else if (scope.sentPayloads.length === 0 && result?.text?.trim()) {
-        const compiled = compileWhatsAppPayloads(
-          accountId,
-          { mode: "text", text: result.text.trim() },
-          scope.lastInboundAt,
-        );
-        for (const bubble of compiled.payloads) {
-          const msgId = await this.sendZernioMessage(conversationId, bubble.body);
-          scope.sentPayloads.push(bubble);
-          await db
-            .insert(schema.messagesIndex)
-            .values({
-              id: msgId,
-              conversationId,
-              direction: "out_ai",
-              messageType: bubble.messageType,
-              bodyPreview: bubble.preview,
-              compiledPayloadJson: JSON.stringify(bubble.body),
-              deliveryStatus: "sent",
-              modelUsed: scope.activeModelLabel,
-              createdAt: Date.now(),
-            })
-            .onConflictDoNothing();
-        }
-
-        const lastBubble = compiled.payloads[compiled.payloads.length - 1];
-        if (lastBubble) {
-          await db
-            .update(schema.conversations)
-            .set({
-              lastMessagePreview: lastBubble.preview,
-              updatedAt: Date.now(),
-            })
-            .where(eq(schema.conversations.id, conversationId));
-        }
-      }
+  /** The model's closing text, or `undefined` when it failed to finish. */
+  private async askModel(
+    scope: TurnExecutionScope,
+    model: PiModel,
+    message: string,
+    operationId: string,
+  ): Promise<string | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Model run timed out")), MODEL_TIMEOUT_MS);
     });
+    try {
+      const run = turnScopeStorage.run(scope, async () => {
+        const { session } = await this.harness.root();
+        await session.setModel(model);
+        return this.harness.prompt(message, { operationId });
+      });
+      run.catch(() => {});
+      const result = await Promise.race([run, timeout]);
+      if (result.status === "done") return result.text?.trim() ?? "";
+      console.warn(`Model ${scope.activeModelLabel} did not answer (${result.reason})`);
+    } catch (error) {
+      console.warn(
+        `Model ${scope.activeModelLabel} failed (${error instanceof Error ? error.name : "error"})`,
+      );
+      await this.harness.abort().catch(() => {});
+    } finally {
+      clearTimeout(timer);
+    }
+    return undefined;
+  }
+
+  /** Every live reply goes through here: tool calls, plain answers and the handover message. */
+  private deliverDraft(
+    scope: TurnExecutionScope,
+    bubbles: CompiledZernioBubble[],
+    origin: DraftOrigin,
+  ): Promise<LiveDelivery> {
+    const run = this.deliverTail.then(async (): Promise<LiveDelivery> => {
+      const { turnId } = scope;
+      if (!turnId || !this.ledger.isRunning(turnId)) {
+        return { status: "stopped", detail: "The conversation is no longer automated" };
+      }
+      if (bubbles.length === 0) return { status: "rejected", detail: "The message was empty" };
+      if (this.ledger.outbox(turnId).some((row) => ["sending", "unknown"].includes(row.state))) {
+        return { status: "unconfirmed", detail: "An earlier reply is still unconfirmed" };
+      }
+
+      const draft = this.ledger.planDraft(turnId, bubbles, {
+        origin,
+        modelLabel: scope.activeModelLabel,
+        isPrimary: scope.isPrimaryModel === true,
+      });
+      let detail = "";
+      try {
+        detail = (await this.drainOutbox(turnId)) ?? "";
+      } catch {
+        // The draft is stored, so the flush sends it once D1 and KV can be read again.
+        return { status: "unconfirmed", detail: "Sending is postponed" };
+      }
+
+      const rows = this.ledger.outbox(turnId).filter((row) => row.draft === draft);
+      if (rows.every((row) => row.state === "sent")) {
+        return { status: "sent", messageIds: rows.map((row) => row.message_id ?? row.send_key) };
+      }
+      if (rows.some((row) => row.state === "sending" || row.state === "unknown")) {
+        return { status: "unconfirmed", detail: detail || "Delivery could not be confirmed" };
+      }
+      // Correcting a message that was already half sent would repeat its first half.
+      return rows.some((row) => row.state === "rejected") && rows[0]?.state === "rejected"
+        ? { status: "rejected", detail }
+        : { status: "stopped", detail: detail || "Automatic replies are no longer allowed here" };
+    });
+    this.deliverTail = run.catch(() => {});
+    return run;
+  }
+
+  /** Sends what is planned, in order. Stops at the first message without a clear result. */
+  private async drainOutbox(turnId: string): Promise<string | undefined> {
+    let detail: string | undefined;
+    for (let row = this.ledger.nextUnsent(turnId); row; row = this.ledger.nextUnsent(turnId)) {
+      const { send_key, body_json, state } = row;
+      const turn = this.ledger.turn(turnId);
+      if (!turn) return detail;
+      const origins = originsOf(this.ledger.turnEvents(turnId));
+
+      const result = await sendZernioMessage({
+        apiKey: (await resolveEffectiveEnv(this.env.DB, this.env)).ZERNIO_API_KEY,
+        conversationId: turn.conversation_id,
+        bodyJson: body_json,
+        idempotencyKey: send_key,
+        mayAlreadyBeSent: state === "sending",
+        beforeAttempt: async () => {
+          const gate = await this.loadGate(turn.conversation_id);
+          // The model's own handoff pauses the conversation, yet its closing message must go out.
+          // A person's takeover also ends the turn, which `beginAttempt` checks.
+          const ignoreConversationPause = Boolean(this.ledger.turn(turnId)?.handoff_reason);
+          if (replyDenial(gate, origins, { ignoreConversationPause })) return false;
+          return this.ledger.beginAttempt(send_key, gate.profile.operatingMode === "test");
+        },
+      });
+      this.ledger.settle(send_key, result);
+      if ("detail" in result) detail = result.detail;
+      if (result.kind !== "sent") return detail;
+    }
+    return detail;
+  }
+
+  /** Decides whether the customer was answered, and hands the conversation to a person if not. */
+  private concludeTurn(turnId: string): void {
+    const wasRunning = this.ledger.isRunning(turnId);
+    const leftUnsent = this.ledger.nextUnsent(turnId)?.state === "planned";
+    this.ledger.stopTurn(turnId);
+    const rows = this.ledger.outbox(turnId);
+    if (rows.some((row) => row.state === "unknown")) {
+      this.ledger.setHandoff(turnId, UNCONFIRMED_REASON);
+      return;
+    }
+    // Stopped before anything was written: automatic replies were turned off for this customer.
+    if (!wasRunning && rows.length === 0) return;
+
+    const lastDraft = rows[rows.length - 1]?.draft;
+    const closing = rows.filter((row) => row.draft === lastDraft);
+    if (closing.length === 0) {
+      this.ledger.setHandoff(turnId, NO_ANSWER_REASON);
+    } else if (!closing.every((row) => row.state === "sent")) {
+      if (rows.some((row) => row.state === "sent")) {
+        this.ledger.setHandoff(turnId, PARTLY_SENT_REASON);
+      } else if (leftUnsent || closing.some((row) => row.state === "rejected")) {
+        this.ledger.setHandoff(turnId, NOT_SENT_REASON);
+      }
+    }
+  }
+
+  /** Records the turn's result in the inbox. Repeatable, because it is retried until D1 accepts it. */
+  private async finalizeTurn(turnId: string, attempts: number): Promise<void> {
+    this.ledger.stopTurn(turnId);
+    const turn = this.ledger.turn(turnId);
+    if (!turn) return;
+    const rows = this.ledger.outbox(turnId);
+    const visible = rows.filter(
+      (row) =>
+        row.state === "sent" ||
+        row.state === "unknown" ||
+        (row.state === "rejected" && turn.handoff_reason !== null),
+    );
+
+    try {
+      const db = getDb(this.env.DB);
+      for (const row of visible) {
+        await db
+          .insert(schema.messagesIndex)
+          .values({
+            id: row.message_id ?? row.send_key,
+            conversationId: turn.conversation_id,
+            direction: "out_ai",
+            messageType: row.message_type,
+            bodyPreview: row.preview,
+            compiledPayloadJson: row.body_json,
+            deliveryStatus:
+              row.state === "sent" ? "sent" : row.state === "unknown" ? "queued" : "failed",
+            modelUsed: row.model_label,
+            createdAt: row.settled_at ?? Date.now(),
+          })
+          .onConflictDoNothing();
+      }
+      const lastSent = rows.filter((row) => row.state === "sent").at(-1);
+      await db
+        .update(schema.conversations)
+        .set({
+          ...(turn.primary_provider && turn.primary_model
+            ? { activeProvider: turn.primary_provider, activeModel: turn.primary_model }
+            : {}),
+          ...(lastSent ? { lastMessagePreview: lastSent.preview } : {}),
+          updatedAt: Date.now(),
+        })
+        .where(eq(schema.conversations.id, turn.conversation_id));
+      if (turn.handoff_reason) {
+        await markPendingHuman(this.env.DB, turn.conversation_id, turn.handoff_reason);
+      }
+    } catch (error) {
+      if (attempts < MAX_FINALIZE_ATTEMPTS) throw error;
+      console.error(`WhatsApp turn ${turnId} could not be recorded in the inbox`);
+    }
+
+    await this.recordTestReceipt(turn);
+    this.ledger.complete(turnId);
+  }
+
+  /** Only a real reply by the selected model to an allowed test number counts as a passed test. */
+  private async recordTestReceipt(turn: Turn): Promise<void> {
+    const rows = this.ledger.outbox(turn.turn_id);
+    const sent = rows.filter((row) => row.state === "sent");
+    const events: InboundEvent[] = this.ledger.turnEvents(turn.turn_id);
+    const last = events[events.length - 1];
+    const repliedAt = sent[sent.length - 1]?.settled_at;
+    const lastDraft = rows[rows.length - 1]?.draft;
+    const passed =
+      !turn.cancelled &&
+      sent.some((row) => row.origin === "model") &&
+      sent.every((row) => row.is_primary === 1 && row.is_test === 1 && row.simulated === 0) &&
+      rows.every((row) => row.state === "sent" || (row.state === "rejected" && row.draft !== lastDraft));
+    if (!passed || !last?.sender_phone || !repliedAt) return;
+    if (!turn.primary_provider || !turn.primary_model) return;
+
+    try {
+      await this.env.CACHE_KV.put(
+        LAST_TEST_KEY,
+        JSON.stringify({
+          accountId: turn.account_id,
+          phone: last.sender_phone,
+          provider: turn.primary_provider,
+          model: turn.primary_model,
+          receivedAt: last.received_at,
+          repliedAt,
+        }),
+      );
+    } catch {
+      console.warn("The test result could not be saved; send another test message to record it.");
+    }
   }
 
   async exportLiveHistory(

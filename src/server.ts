@@ -1,8 +1,13 @@
 import serverEntry from "@tanstack/react-start/server-entry";
-import { and, eq } from "drizzle-orm";
-import { getDb } from "./db/client";
+import { eq } from "drizzle-orm";
+import { ensureDefaultAgentProfile, getDb } from "./db/client";
 import * as schema from "./db/schema";
 import { verifyAdminSession } from "./server/auth";
+import {
+  type InboundMessageItem,
+  markPendingHuman,
+  recordInbound,
+} from "./server/delivery/inbound-store";
 import { ConversationAgent } from "./server/do/conversation-agent";
 import { type KbIngestJob, processKbIngestJob } from "./server/kb/ingest";
 import { handleMcpRequest } from "./server/mcp/server";
@@ -22,6 +27,8 @@ export { ConversationAgent, WindowFollowupWorkflow };
 
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024; // 1 MB
 const DEDUP_KV_TTL_SECONDS = 24 * 60 * 60;
+/** First delivery plus `maxRetries` of the wa-inbound trigger in cloudflare.config.ts. */
+const WA_INBOUND_MAX_ATTEMPTS = 4;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -137,13 +144,20 @@ async function handleZernioWebhook(request: Request, env: Env): Promise<Response
   }
 
   const dedupKey = `zernio:evt:${normalized.eventId}`;
-  const alreadySeen = await env.CACHE_KV.get(dedupKey);
+  // A shortcut only: the queue consumer and the conversation agent recognize duplicates themselves.
+  const alreadySeen = await env.CACHE_KV.get(dedupKey).catch(() => null);
   if (alreadySeen) {
     return jsonResponse({ ok: true, duplicate: true, eventId: normalized.eventId });
   }
 
-  await env.CACHE_KV.put(dedupKey, "1", { expirationTtl: DEDUP_KV_TTL_SECONDS });
-  await env.WA_INBOUND_QUEUE.send(normalized);
+  try {
+    await env.WA_INBOUND_QUEUE.send({ ...normalized, receivedAt: Date.now() });
+  } catch (error) {
+    console.error("wa-inbound enqueue failed:", error instanceof Error ? error.message : error);
+    return jsonResponse({ error: "Temporarily unavailable, please retry" }, 503);
+  }
+  // Only after the queue has the event, so that a failed delivery is accepted when it is repeated.
+  await env.CACHE_KV.put(dedupKey, "1", { expirationTtl: DEDUP_KV_TTL_SECONDS }).catch(() => {});
 
   return jsonResponse({ ok: true, eventId: normalized.eventId });
 }
@@ -188,29 +202,92 @@ export async function processWaInboundEvent(
   evt: NormalizedZernioWebhook,
   env: Env,
 ): Promise<void> {
-  if (!evt || evt.isGroup || evt.standby || evt.isBotEcho || !evt.conversationId) {
-    return;
-  }
+  if (!isAutomatable(evt)) return;
 
-  const now = Date.now();
+  const now = evt.receivedAt ?? Date.now();
   const effEnv = await resolveEffectiveEnv(env.DB, env);
   const db = getDb(env.DB);
   const accountId = evt.accountId || effEnv.ZERNIO_DEFAULT_ACCOUNT_ID || "default";
 
-  const inserted = await db
-    .insert(schema.webhookEvents)
-    .values({
-      eventId: evt.eventId,
-      eventType: evt.event || "unknown",
-      accountId,
-      receivedAt: now,
-    })
-    .onConflictDoNothing()
-    .returning({ eventId: schema.webhookEvents.eventId });
+  const finished = await db.query.webhookEvents.findFirst({
+    where: eq(schema.webhookEvents.eventId, evt.eventId),
+  });
+  if (finished) return;
 
-  if (inserted.length === 0) {
-    return;
+  await handleInboundEvent(evt, env, effEnv, accountId, now);
+
+  // Written last: a failure above must leave the event open for the queue's next attempt. Every step
+  // above can be repeated, so losing this write costs nothing.
+  try {
+    await db
+      .insert(schema.webhookEvents)
+      .values({
+        eventId: evt.eventId,
+        eventType: evt.event || "unknown",
+        accountId,
+        receivedAt: now,
+      })
+      .onConflictDoNothing();
+  } catch (error) {
+    console.warn("Webhook event not logged:", error instanceof Error ? error.message : error);
   }
+}
+
+function toInboundItem(
+  evt: NormalizedZernioWebhook & { conversationId: string },
+  accountId: string,
+  receivedAt: number,
+  text = evt.text ?? "",
+  mediaR2Key: string | null = null,
+): InboundMessageItem {
+  return {
+    eventId: evt.eventId,
+    conversationId: evt.conversationId,
+    accountId,
+    sourceAccountId: evt.accountId || null,
+    senderPhone: evt.senderPhone ?? null,
+    displayName: evt.senderName ?? null,
+    messageType: evt.attachment?.type ?? "text",
+    text,
+    mediaR2Key,
+    receivedAt,
+  };
+}
+
+/**
+ * The conversation agent never accepted this message, so nothing will answer it. Shows it in the
+ * inbox as waiting for a person.
+ */
+async function surfaceUndeliveredInbound(evt: NormalizedZernioWebhook, env: Env): Promise<void> {
+  if (!isAutomatable(evt) || evt.event !== "message.received") return;
+  const effEnv = await resolveEffectiveEnv(env.DB, env);
+  const accountId = evt.accountId || effEnv.ZERNIO_DEFAULT_ACCOUNT_ID || "default";
+  await recordInbound(
+    env.DB,
+    toInboundItem(evt, accountId, evt.receivedAt ?? Date.now()),
+    await ensureDefaultAgentProfile(env.DB),
+  );
+  await markPendingHuman(
+    env.DB,
+    evt.conversationId,
+    "This message could not be processed automatically",
+  );
+}
+
+function isAutomatable(
+  evt: NormalizedZernioWebhook | undefined,
+): evt is NormalizedZernioWebhook & { conversationId: string } {
+  return Boolean(evt && !evt.isGroup && !evt.standby && !evt.isBotEcho && evt.conversationId);
+}
+
+async function handleInboundEvent(
+  evt: NormalizedZernioWebhook & { conversationId: string },
+  env: Env,
+  effEnv: Env,
+  accountId: string,
+  now: number,
+): Promise<void> {
+  const db = getDb(env.DB);
 
   const doKey = `${accountId}:${evt.conversationId}`;
   const agent = env.CONVERSATION_AGENT.getByName(doKey);
@@ -281,51 +358,17 @@ export async function processWaInboundEvent(
     }
   }
 
-  const waPhone = evt.senderPhone || evt.conversationId;
-  const messageType = evt.attachment?.type ?? "text";
-
-  await agent.enqueueInbound({
-    eventId: evt.eventId,
-    conversationId: evt.conversationId,
-    accountId,
-    waPhone,
-    displayName: evt.senderName ?? null,
-    messageType,
-    text,
-    mediaR2Key,
-    receivedAt: now,
-  });
-
-  const preview = (text || `[${messageType}]`).trim().slice(0, 160);
-  await db
-    .insert(schema.messagesIndex)
-    .values({
-      id: evt.eventId,
-      conversationId: evt.conversationId,
-      direction: "in",
-      messageType,
-      bodyPreview: preview,
-      r2MediaKey: mediaR2Key,
-      deliveryStatus: "delivered",
-      createdAt: now,
-    })
-    .onConflictDoNothing();
-
-  const contact = await db.query.contacts.findFirst({
-    where: and(
-      eq(schema.contacts.zernioAccountId, accountId),
-      eq(schema.contacts.waPhone, waPhone),
-    ),
-  });
-  const workflowContactId = contact?.id ?? `${accountId}:${waPhone}`;
+  const accepted = await agent.enqueueInbound(
+    toInboundItem(evt, accountId, now, text, mediaR2Key),
+  );
 
   try {
     await env.WINDOW_FOLLOWUP_WORKFLOW.create({
-      id: makeWindowWorkflowId(evt.conversationId, now),
+      id: makeWindowWorkflowId(evt.conversationId, accepted.receivedAt),
       params: {
         conversationId: evt.conversationId,
-        contactId: workflowContactId,
-        inboundTimestamp: now,
+        contactId: accepted.contactId ?? "",
+        inboundTimestamp: accepted.receivedAt,
       },
     });
   } catch (workflowError) {
@@ -356,7 +399,8 @@ export default {
   },
 
   async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-    if (batch.queue === "kb-ingest") {
+    // An isolated preview prefixes its queue names, for example `preview-kb-ingest`.
+    if (batch.queue === "kb-ingest" || batch.queue.endsWith("-kb-ingest")) {
       for (const msg of batch.messages) {
         try {
           await processKbIngestJob(msg.body as KbIngestJob, env);
@@ -374,8 +418,14 @@ export default {
         await processWaInboundEvent(msg.body as NormalizedZernioWebhook, env);
         msg.ack();
       } catch (error) {
-        console.error("wa-inbound consumer error:", error);
-        msg.retry();
+        console.error("wa-inbound consumer error:", error instanceof Error ? error.message : error);
+        if (msg.attempts >= WA_INBOUND_MAX_ATTEMPTS) {
+          await surfaceUndeliveredInbound(msg.body as NormalizedZernioWebhook, env).catch(() => {
+            console.error("wa-inbound message could not be shown in the inbox");
+          });
+        }
+        // The last retry moves the message to the dead-letter queue.
+        msg.retry({ delaySeconds: 5 * 3 ** Math.min(msg.attempts, 4) });
       }
     }
   },

@@ -82,6 +82,35 @@ describe("normalizeZernioWebhook", () => {
   it("does not turn an opaque user id into a phone number", () => {
     const result = normalize(received({ sender: { id: "MY.1234567890123", phoneNumber: null } }));
     expect(result?.senderPhone).toBeUndefined();
+    for (const id of ["MY.60123456789", "conv_60123456789"]) {
+      const opaque = received({ sender: { id, phoneNumber: id } }, { participantId: "60199999999" });
+      expect(normalize(opaque)?.senderPhone).toBeUndefined();
+      expect(normalize({ event: "message.received", data: { from: id } })?.senderPhone).toBeUndefined();
+    }
+  });
+
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["a user id without a phone number", { businessScopedUserId: "60123456789" }, undefined],
+    ["a user id and a null phone number", { businessScopedUserId: "60123456789", phoneNumber: null }, undefined],
+    ["a null phone number", { phoneNumber: null }, undefined],
+    ["an empty phone number", { phoneNumber: "" }, undefined],
+    ["an invalid phone number", { phoneNumber: "12345" }, undefined],
+    ["a user id and a real phone number", { businessScopedUserId: "60123456789", phoneNumber: "+60198765432" }, "60198765432"],
+    ["neither field, as in older payloads", {}, "60123456789"],
+  ])("reads the phone of a sender with a numeric id and %s", (_name, fields, phone) => {
+    const payload = received({ sender: { id: "60123456789", ...fields } }, { participantId: "60199999999" });
+    expect(normalize(payload)?.senderPhone).toBe(phone);
+  });
+
+  it("gives a redelivery without ids the same event id, but each event its own", () => {
+    const { id: _id, ...withoutId } = received();
+    expect(normalize(withoutId)?.eventId).toBe(normalize(withoutId)?.eventId);
+    expect(normalize({ ...withoutId, event: "message.read" })?.eventId).not.toBe(
+      normalize(withoutId)?.eventId,
+    );
+    const bare = { event: "message.received", data: { from: "60123456789", text: "Hi" } };
+    expect(normalize(bare)?.eventId).toBe(normalize(bare)?.eventId);
+    expect(normalize({ ...bare, data: { text: "Yo" } })?.eventId).not.toBe(normalize(bare)?.eventId);
   });
 
   it("normalizes the flat envelope", () => {
