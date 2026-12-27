@@ -49,11 +49,32 @@ describe("passcode", () => {
     }
   });
 
-  it("works locally with the passcode from .dev.vars", async () => {
-    const local = { ADMIN_PASSCODE: "change-me", PUBLIC_APP_URL: "http://localhost:5173" };
-    expect(authConfigProblem(local)).toBeNull();
-    expect(await verifyPasscode("change-me", local)).toBe(true);
-  });
+  it.each(["change-me", "dev-passcode", " change-me "])(
+    "accepts the published passcode %j only on a loopback URL",
+    async (ADMIN_PASSCODE) => {
+      const local = { ADMIN_PASSCODE, PUBLIC_APP_URL: "http://localhost:5173" };
+      const cookie = (await createAdminSessionCookie(local)).split(";")[0];
+      for (const PUBLIC_APP_URL of [local.PUBLIC_APP_URL, "http://127.0.0.1:4173", "http://[::1]:5173"]) {
+        const env = { ADMIN_PASSCODE, PUBLIC_APP_URL };
+        expect(authConfigProblem(env)).toBeNull();
+        expect(await verifyPasscode(ADMIN_PASSCODE.trim(), env)).toBe(true);
+        expect(await verifyAdminSession(requestWith(cookie), env)).toBe(true);
+      }
+      for (const PUBLIC_APP_URL of [
+        "https://crm.example.com",
+        "http://192.168.1.5:5173",
+        "https://localhost.example.com",
+        "https://example.com/?next=localhost",
+      ]) {
+        const env = { ADMIN_PASSCODE, PUBLIC_APP_URL };
+        expect(authConfigProblem(env)).toContain("public example value");
+        expect(await verifyPasscode(ADMIN_PASSCODE.trim(), env)).toBe(false);
+        // Anyone can sign a session with a published passcode, so a valid signature is not enough.
+        expect(await verifyAdminSession(requestWith(cookie), env)).toBe(false);
+        await expect(createSessionToken(env)).rejects.toThrow("public example value");
+      }
+    },
+  );
 });
 
 describe("session token", () => {

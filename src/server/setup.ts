@@ -1,6 +1,7 @@
 import { and, eq, max } from "drizzle-orm";
 import { type AgentProfile, ensureDefaultAgentProfile, getDb } from "../db/client";
 import * as schema from "../db/schema";
+import { isLoopbackUrl } from "./auth";
 import { buildModelCollection, hasLiveModelCredentials } from "./pi/models";
 import {
   isPlaceholderSecret,
@@ -68,9 +69,8 @@ export interface SetupReadiness {
 /** This app's public origin. The request's own origin is used only in local development. */
 export function appOrigin(env: Env, requestOrigin: string): string {
   const configured = env.PUBLIC_APP_URL?.trim() ?? "";
-  if (!URL.canParse(configured)) return requestOrigin;
-  const { hostname, origin } = new URL(configured);
-  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? requestOrigin : origin;
+  if (!URL.canParse(configured) || isLoopbackUrl(configured)) return requestOrigin;
+  return new URL(configured).origin;
 }
 
 export function webhookUrlFor(baseUrl: string | null | undefined, origin: string): string {

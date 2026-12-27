@@ -1,5 +1,7 @@
 export const SESSION_COOKIE_NAME = "wa_crm_session";
 
+/** Published in this repository, so they protect nothing outside local development. */
+const DEMO_PASSCODES = ["change-me", "dev-passcode"];
 const SESSION_DOMAIN = "wa-crm-session-v1";
 const SESSION_TTL_MS = 7 * 24 * 3600_000;
 
@@ -15,18 +17,28 @@ function isWebUrl(url: string | undefined): boolean {
   return /^https?:\/\//i.test(trimmed) && URL.canParse(trimmed);
 }
 
-/** Why nobody can sign in, or `null` when both required settings are present. */
+export function isLoopbackUrl(url: string | undefined): boolean {
+  const trimmed = url?.trim() ?? "";
+  if (!URL.canParse(trimmed)) return false;
+  return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(trimmed).hostname);
+}
+
+/** Why nobody can sign in, or `null` when the required settings are present and safe to use. */
 export function authConfigProblem(env: AuthEnv): string | null {
   const missing = [
     ...(env.ADMIN_PASSCODE?.trim() ? [] : ["ADMIN_PASSCODE"]),
     ...(isWebUrl(env.PUBLIC_APP_URL) ? [] : ["PUBLIC_APP_URL"]),
   ];
-  if (missing.length === 0) return null;
+  if (missing.length === 0) {
+    return DEMO_PASSCODES.includes(env.ADMIN_PASSCODE?.trim() ?? "") && !isLoopbackUrl(env.PUBLIC_APP_URL)
+      ? "Sign-in is turned off because ADMIN_PASSCODE is a public example value. Set a long, unique passcode."
+      : null;
+  }
   return `Sign-in is turned off until ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} set. For local development, copy .dev.vars.example to .dev.vars.`;
 }
 
 /**
- * Empty when auth is not fully configured, and then every check must fail. There is no built-in
+ * Empty when `authConfigProblem` finds a problem, and then every check must fail. There is no built-in
  * development passcode: local setups use the one in `.dev.vars`.
  */
 export function resolveAdminPasscode(env: AuthEnv): string {

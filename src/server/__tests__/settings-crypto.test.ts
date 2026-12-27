@@ -156,6 +156,14 @@ describe("MCP token", () => {
     expect(await verify(`Bearer ${token}`)).toBeNull();
   });
 
+  it("is refused on a public deployment that uses a published passcode", async () => {
+    env.ADMIN_PASSCODE = "change-me";
+    const { token } = await getOrCreateMcpToken(d1, env);
+    expect(await verify(`Bearer ${token}`)).toBeNull();
+    env.PUBLIC_APP_URL = "http://localhost:5173";
+    expect(await verify(`Bearer ${token}`)).toBe("setup");
+  });
+
   it("keeps a token from before scopes, but gives it no access", async () => {
     const legacy = `mcp_sk_${"a".repeat(48)}`;
     await saveWorkspaceSecret(d1, env, "MCP_BEARER_TOKEN", legacy);
