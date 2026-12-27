@@ -575,4 +575,3 @@ export async function pauseConcierge(env: Env): Promise<AgentProfile> {
   for (const result of results) if (result.status === "rejected") throw result.reason;
   return { ...current, operatingMode: "off", updatedAt };
 }
-

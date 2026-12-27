@@ -67,7 +67,7 @@ export async function handleMcpRequest(
     return Response.json(
       {
         error: "invalid_token",
-        error_description: 
+        error_description:
           "Send Authorization: Bearer <assistant token>. Generate the token in this app, under Settings. The admin passcode and tokens made before permissions were added do not work here.",
       },
       {
