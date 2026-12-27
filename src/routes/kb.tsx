@@ -5,7 +5,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   AlertCircle,
   ArrowRight,
@@ -895,7 +895,15 @@ function KnowledgeBaseContent({ kbDocuments, profile }: DashboardOverview) {
                 {editingDocId ? "Edit Document" : "Add / Edit Document"}
               </h2>
               <p className="text-[11px] text-slate-500">
-                Start from a template chip, paste notes, or import a .md / .txt file.
+                Start from a template chip, paste notes, or import a .md / .txt file. Or{" "}
+                <Link
+                  to="/setup"
+                  search={{ step: "business" }}
+                  className="font-semibold text-[#075e54] underline underline-offset-2"
+                >
+                  answer guided questions
+                </Link>
+                .
               </p>
             </div>
           </div>

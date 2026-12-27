@@ -12,7 +12,6 @@ import {
   MessageCircle,
   PauseCircle,
   Phone,
-  Plus,
   RefreshCw,
   Save,
   ShieldAlert,
@@ -20,20 +19,32 @@ import {
   Sliders,
   Sparkles,
   Trash2,
-  Wand2,
+  ListChecks,
   Webhook,
-  X,
 } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useState } from "react";
-import { SUPPORTED_MODEL_OPTIONS, type SupportedModelOption } from "../lib/models";
+import { McpAccessPanel } from "../components/McpAccessPanel";
+import { FactList } from "../components/setup/ui";
+import { getTestPhonesProblem, TestPhoneEditor } from "../components/TestPhoneEditor";
+import {
+  AI_PROVIDERS,
+  decodeModel,
+  encodeModel,
+  modelOptionsWithCurrent,
+} from "../lib/ai-providers";
+import { formatWhen } from "../lib/onboarding";
+import { describeAccount, parseTestPhones } from "../lib/phone";
+import { getEffectiveMode, type ReplyMode } from "../lib/reply-status";
 import {
   checkZernioWebhookHealthFn,
   connectZernioNumberFn,
-  generateMcpTokenFn,
+  type DashboardOverview,
+  getDashboardOverviewFn,
   getSettingsHubFn,
   listZernioNumbersFn,
   saveAgentProfileFn,
   saveCredentialsFn,
+  saveModelRoutingFn,
   type SettingsHubData,
   testAiProviderKeyFn,
 } from "../server/functions/app";
@@ -55,53 +66,8 @@ const SETTINGS_TABS: ReadonlyArray<{
   { id: "whatsapp", label: "WhatsApp & Zernio", shortLabel: "WhatsApp", icon: MessageCircle },
   { id: "ai", label: "AI Keys & Models", shortLabel: "AI Keys", icon: Bot },
   { id: "behavior", label: "Auto-Reply & Safety", shortLabel: "Auto-Reply", icon: Sliders },
-  { id: "security", label: "AI Setup (MCP) & Security", shortLabel: "MCP & Security", icon: Lock },
+  { id: "security", label: "Security & Assistant Access", shortLabel: "Security", icon: Lock },
 ];
-
-const MODEL_VALUE_SEP = "::";
-
-function encodeModel(provider: string, modelId: string): string {
-  return `${provider}${MODEL_VALUE_SEP}${modelId}`;
-}
-
-function decodeModel(value: string): { provider: string; modelId: string } {
-  const index = value.indexOf(MODEL_VALUE_SEP);
-  if (index === -1) return { provider: "cloudflare", modelId: value };
-  return {
-    provider: value.slice(0, index),
-    modelId: value.slice(index + MODEL_VALUE_SEP.length),
-  };
-}
-
-function buildOptionsWithCurrent(
-  currentProvider: string,
-  currentModel: string,
-): SupportedModelOption[] {
-  const exists = SUPPORTED_MODEL_OPTIONS.some(
-    (opt) => opt.provider === currentProvider && opt.modelId === currentModel,
-  );
-  if (exists || !currentModel.trim()) {
-    return [...SUPPORTED_MODEL_OPTIONS];
-  }
-  return [
-    {
-      provider: currentProvider,
-      modelId: currentModel,
-      label: `Current · ${currentProvider}/${currentModel}`,
-    },
-    ...SUPPORTED_MODEL_OPTIONS,
-  ];
-}
-
-function parseTestPhones(json: string | undefined): string[] {
-  if (!json) return [];
-  try {
-    const parsed = JSON.parse(json);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
-  } catch {
-    return [];
-  }
-}
 
 function normalizeTab(raw: unknown): SettingsTab {
   if (raw === "whatsapp" || raw === "ai" || raw === "behavior" || raw === "security") {
@@ -141,44 +107,24 @@ const PERSONA_PRESETS: ReadonlyArray<{
   },
 ];
 
-interface AiProviderCardConfig {
-  provider: string;
-  keyName: SecretKeyName;
-  title: string;
-  description: string;
-  placeholder: string;
+function ProviderCost({ provider }: { provider: string }) {
+  const info = AI_PROVIDERS.find((item) => item.provider === provider);
+  if (!info) return null;
+  return (
+    <p className="mt-1 text-[11px] leading-snug text-slate-700">
+      {info.cost}{" "}
+      <a
+        href={info.pricingUrl}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={`${info.title} pricing`}
+        className="font-semibold text-[#075e54] underline underline-offset-2"
+      >
+        Pricing
+      </a>
+    </p>
+  );
 }
-
-const AI_PROVIDER_CARDS: readonly AiProviderCardConfig[] = [
-  {
-    provider: "opencode-go",
-    keyName: "OPENCODE_API_KEY",
-    title: "OpenCode Go",
-    description: "Fast access to Kimi K3, GLM 5.3, and DeepSeek V4.1 Flash.",
-    placeholder: "oc_sk_...",
-  },
-  {
-    provider: "anthropic",
-    keyName: "ANTHROPIC_API_KEY",
-    title: "Anthropic Claude",
-    description: "Natural, warm replies powered by Claude Sonnet.",
-    placeholder: "sk-ant-...",
-  },
-  {
-    provider: "openai",
-    keyName: "OPENAI_API_KEY",
-    title: "OpenAI",
-    description: "Use GPT-4o Mini and OpenAI chat models.",
-    placeholder: "sk-...",
-  },
-  {
-    provider: "google",
-    keyName: "GEMINI_API_KEY",
-    title: "Google Gemini",
-    description: "Use Gemini Pro models via Google AI Studio.",
-    placeholder: "AIza...",
-  },
-];
 
 function StatusPill({ status }: { status: CredentialFieldStatus }) {
   if (status.isPlaceholder && status.source !== "unset") {
@@ -210,6 +156,12 @@ function StatusPill({ status }: { status: CredentialFieldStatus }) {
   );
 }
 
+interface SettingsPageData {
+  hub: SettingsHubData;
+  setup: DashboardOverview["setup"];
+  loadedAt: number;
+}
+
 export const Route = createFileRoute("/settings")({
   validateSearch: (search: Record<string, unknown>): { tab?: SettingsTab } => {
     const raw = search.tab;
@@ -218,9 +170,10 @@ export const Route = createFileRoute("/settings")({
     }
     return {};
   },
-  loader: async ({ context }): Promise<SettingsHubData | null> => {
+  loader: async ({ context }): Promise<SettingsPageData | null> => {
     if (!context.authenticated) return null;
-    return getSettingsHubFn();
+    const [hub, overview] = await Promise.all([getSettingsHubFn(), getDashboardOverviewFn()]);
+    return { hub, setup: overview.setup, loadedAt: Date.now() };
   },
   component: SettingsPage,
 });
@@ -229,16 +182,15 @@ function SettingsPage() {
   const loaderData = Route.useLoaderData();
   const search = Route.useSearch();
   if (!loaderData) return null;
-  return <SettingsHubContent hub={loaderData} initialTab={normalizeTab(search.tab)} />;
+  return <SettingsHubContent {...loaderData} initialTab={normalizeTab(search.tab)} />;
 }
 
 function SettingsHubContent({
   hub,
+  setup,
+  loadedAt,
   initialTab,
-}: {
-  hub: SettingsHubData;
-  initialTab: SettingsTab;
-}) {
+}: SettingsPageData & { initialTab: SettingsTab }) {
   const router = useRouter();
   const navigate = useNavigate({ from: "/settings" });
   const tabBaseId = useId();
@@ -251,7 +203,6 @@ function SettingsHubContent({
   // Shared state
   const [credentials, setCredentials] = useState<CredentialsStatusSnapshot>(hub.credentials);
   const [webhookUrl, setWebhookUrl] = useState(hub.webhookUrl);
-  const [mcpUrl, setMcpUrl] = useState(hub.mcpUrl);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Tab 1: WhatsApp & Zernio
@@ -314,14 +265,13 @@ function SettingsHubContent({
   } | null>(null);
 
   // Tab 3: Auto-Reply & Safety
-  const [operatingMode, setOperatingMode] = useState<"off" | "test" | "live">(
-    hub.globalPaused ? "off" : hub.profile.operatingMode || "live",
-  );
+  // Only holds an unsaved choice, so pausing from the header is never undone by a later save here.
+  const savedMode = getEffectiveMode({ globalPaused: hub.globalPaused, setup });
+  const [modeChoice, setModeChoice] = useState<Exclude<ReplyMode, "live"> | null>(null);
+  const operatingMode: ReplyMode = modeChoice ?? savedMode;
   const [testPhones, setTestPhones] = useState<string[]>(() =>
     parseTestPhones(hub.profile.testPhonesJson),
   );
-  const [newPhoneInput, setNewPhoneInput] = useState("");
-  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [systemPrompt, setSystemPrompt] = useState(hub.profile.systemPrompt);
   const [handoverMessage, setHandoverMessage] = useState(
     hub.profile.handoverMessage ||
@@ -340,17 +290,12 @@ function SettingsHubContent({
     text: string;
   } | null>(null);
 
-  // Tab 4: MCP & Security
-  const [revealedMcpToken, setRevealedMcpToken] = useState<string | null>(null);
-  const [generatingMcp, setGeneratingMcp] = useState(false);
-  const [mcpFeedback, setMcpFeedback] = useState<string | null>(null);
-
   const primaryOptions = useMemo(
-    () => buildOptionsWithCurrent(hub.profile.primaryProvider, hub.profile.primaryModel),
+    () => modelOptionsWithCurrent(hub.profile.primaryProvider, hub.profile.primaryModel),
     [hub.profile.primaryProvider, hub.profile.primaryModel],
   );
   const fallbackOptions = useMemo(
-    () => buildOptionsWithCurrent(hub.profile.fallbackProvider, hub.profile.fallbackModel),
+    () => modelOptionsWithCurrent(hub.profile.fallbackProvider, hub.profile.fallbackModel),
     [hub.profile.fallbackProvider, hub.profile.fallbackModel],
   );
 
@@ -437,9 +382,10 @@ function SettingsHubContent({
         return;
       }
       setNumbers(result.accounts);
-      if (result.accounts.length > 0 && !selectedAccountId) {
+      // With several numbers, the owner has to pick the one that will reply.
+      if (result.accounts.length === 1 && !selectedAccountId) {
         setSelectedAccountId(result.accounts[0].id);
-        setSelectedAccountName(result.accounts[0].name);
+        setSelectedAccountName(describeAccount(result.accounts[0]));
       }
       setZernioKeyFeedback({
         kind: "success",
@@ -502,7 +448,7 @@ function SettingsHubContent({
     if (health.isOfflineDemo) {
       return {
         kind: "warn" as const,
-        title: "Demo Local Preview Mode",
+        title: "Sample mode: nothing is connected",
         detail: `Using a placeholder Zernio key — no live network calls are made. Paste your real Zernio API key above to connect ${url} for real WhatsApp messages.`,
       };
     }
@@ -530,7 +476,7 @@ function SettingsHubContent({
     }
     return {
       kind: "success" as const,
-      title: "Webhook Connected & Healthy",
+      title: "Connection verified by Zernio",
       detail: `Listening at ${url}${health.failureCount ? ` (${health.failureCount} recent failure(s))` : " (0 failures)"}.`,
     };
   }
@@ -563,17 +509,8 @@ function SettingsHubContent({
           title: "Webhook connection failed",
           detail: res.error || "Zernio rejected the webhook registration.",
         });
-      } else if (res.action === "local_demo" || res.webhookHealth.isOfflineDemo) {
-        setWebhookStatusBanner(describeHealthBanner(res.webhookHealth, res.webhookUrl));
       } else {
-        setWebhookStatusBanner({
-          kind: "success",
-          title:
-            res.action === "updated"
-              ? "Webhook updated & connected!"
-              : "Webhook created & connected!",
-          detail: `Incoming WhatsApp messages for ${selectedAccountName || selectedAccountId} will now arrive at ${res.webhookUrl}.`,
-        });
+        setWebhookStatusBanner(describeHealthBanner(res.webhookHealth, res.webhookUrl));
       }
       const refreshed = await getSettingsHubFn();
       setCredentials(refreshed.credentials);
@@ -681,25 +618,17 @@ function SettingsHubContent({
     setSavingModels(true);
     setModelsFeedback(null);
     try {
-      await saveAgentProfileFn({
+      await saveModelRoutingFn({
         data: {
-          systemPrompt: systemPrompt.trim() || hub.profile.systemPrompt,
           primaryProvider: primary.provider,
           primaryModel: primary.modelId,
           fallbackProvider: fallback.provider,
           fallbackModel: fallback.modelId,
-          debounceMs,
-          ragNamespace: ragNamespace.trim() || "default",
-          globalPaused: operatingMode === "off",
-          operatingMode,
-          testPhones,
-          handoverMessage,
-          quietHours,
         },
       });
       setModelsFeedback({
         kind: "success",
-        text: "Main and backup AI models saved.",
+        text: "AI models saved. Your reply mode did not change.",
       });
       await router.invalidate();
     } catch (err) {
@@ -713,25 +642,6 @@ function SettingsHubContent({
   }
 
   // --- Tab 3 Handlers ---
-  function handleAddTestPhone() {
-    const cleaned = newPhoneInput.trim();
-    const digits = cleaned.replace(/\D/g, "");
-    if (digits.length < 7 || digits.length > 15) {
-      setPhoneError("Enter a valid phone number with country code (e.g. +60123456789).");
-      return;
-    }
-    const formatted = cleaned.startsWith("+") ? `+${digits}` : `+${digits}`;
-    if (!testPhones.some((p) => p.replace(/\D/g, "") === digits)) {
-      setTestPhones((prev) => [...prev, formatted]);
-    }
-    setNewPhoneInput("");
-    setPhoneError(null);
-  }
-
-  function handleRemoveTestPhone(target: string) {
-    setTestPhones((prev) => prev.filter((p) => p !== target));
-  }
-
   async function handleSaveBehavior(event: FormEvent) {
     event.preventDefault();
     const cleanPrompt = systemPrompt.trim();
@@ -744,16 +654,12 @@ function SettingsHubContent({
       setBehaviorFeedback({ kind: "error", text: "Human handover message cannot be empty." });
       return;
     }
-    if (operatingMode === "test" && testPhones.length === 0) {
-      setBehaviorFeedback({
-        kind: "error",
-        text: "Add at least one test phone number (your own WhatsApp number) for Test Mode.",
-      });
+    const phonesProblem = operatingMode === "test" ? getTestPhonesProblem(testPhones) : null;
+    if (phonesProblem) {
+      setBehaviorFeedback({ kind: "error", text: phonesProblem });
       return;
     }
 
-    const primary = decodeModel(primaryValue);
-    const fallback = decodeModel(fallbackValue);
     setSavingBehavior(true);
     setBehaviorFeedback(null);
 
@@ -761,10 +667,6 @@ function SettingsHubContent({
       await saveAgentProfileFn({
         data: {
           systemPrompt: cleanPrompt,
-          primaryProvider: primary.provider,
-          primaryModel: primary.modelId,
-          fallbackProvider: fallback.provider,
-          fallbackModel: fallback.modelId,
           debounceMs: Math.round(debounceMs),
           ragNamespace: ragNamespace.trim() || "default",
           globalPaused: operatingMode === "off",
@@ -774,12 +676,13 @@ function SettingsHubContent({
           quietHours: Math.min(168, Math.max(0, Math.round(quietHours))),
         },
       });
+      setModeChoice(null);
       const modeText =
         operatingMode === "off"
-          ? "Auto-replies are now OFF (paused)."
+          ? "AI replies are off."
           : operatingMode === "test"
-            ? `Test Mode active — AI will only reply to your ${testPhones.length} test number(s).`
-            : "Live Mode active — AI will reply automatically to incoming customer chats.";
+            ? `Test mode is on for ${testPhones.length} phone number(s).`
+            : "AI replies are still Live.";
       setBehaviorFeedback({ kind: "success", text: `Saved! ${modeText}` });
       await router.invalidate();
     } catch (err) {
@@ -789,29 +692,6 @@ function SettingsHubContent({
       });
     } finally {
       setSavingBehavior(false);
-    }
-  }
-
-  // --- Tab 4 Handlers ---
-  async function handleGenerateMcpToken(rotate: boolean) {
-    setGeneratingMcp(true);
-    setMcpFeedback(null);
-    try {
-      const res = await generateMcpTokenFn({ data: { rotate } });
-      setMcpUrl(res.mcpUrl);
-      if (res.token) setRevealedMcpToken(res.token);
-      const refreshed = await getSettingsHubFn();
-      setCredentials(refreshed.credentials);
-      setMcpFeedback(
-        rotate
-          ? "Rotated MCP token. Update any AI apps using the old token."
-          : "Created a new MCP token. Copy it now before leaving this page.",
-      );
-      await router.invalidate();
-    } catch (err) {
-      setMcpFeedback(err instanceof Error ? err.message : "Could not generate MCP token.");
-    } finally {
-      setGeneratingMcp(false);
     }
   }
 
@@ -864,8 +744,8 @@ function SettingsHubContent({
           to={"/setup" as never}
           className="inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-200 transition hover:bg-emerald-100"
         >
-          <Wand2 className="h-3.5 w-3.5 text-[#00a884]" aria-hidden="true" />
-          <span>Quick Setup Wizard</span>
+          <ListChecks className="h-3.5 w-3.5 text-[#00a884]" aria-hidden="true" />
+          <span>Open guided setup</span>
         </Link>
       </div>
 
@@ -1031,7 +911,7 @@ function SettingsHubContent({
                               checked={checked}
                               onChange={() => {
                                 setSelectedAccountId(acct.id);
-                                setSelectedAccountName(acct.name);
+                                setSelectedAccountName(describeAccount(acct));
                               }}
                               className="mt-0.5 h-4 w-4 shrink-0"
                             />
@@ -1108,8 +988,7 @@ function SettingsHubContent({
                     aria-hidden="true"
                   />
                   <span>
-                    Start in <strong>Test Mode</strong> (in <em>Auto-Reply &amp; Safety</em>) with
-                    your own number before switching to Live.
+                    Use <strong>Test Mode</strong> with your own number before you go live.
                   </span>
                 </li>
               </ul>
@@ -1128,13 +1007,32 @@ function SettingsHubContent({
                     3. Incoming Message Webhook
                   </h2>
                   <p className="text-xs text-slate-600">
-                    Connect once so customer WhatsApp messages flow automatically into your inbox
-                    and AI concierge.
+                    Sends new WhatsApp messages to this app. Connecting does not turn replies on.
                   </p>
                 </div>
               </div>
               <StatusPill status={credentials.keys.ZERNIO_WEBHOOK_SECRET} />
             </div>
+
+            <FactList
+              items={[
+                {
+                  label: "Saved number",
+                  value: credentials.defaultAccountName || credentials.defaultAccountId || "None",
+                  ok: Boolean(credentials.defaultAccountId),
+                },
+                {
+                  label: "Connection verified",
+                  value: formatWhen(setup.webhookVerifiedAt, loadedAt),
+                  ok: setup.webhookReady,
+                },
+                {
+                  label: "Last message received",
+                  value: formatWhen(setup.lastInboundAt, loadedAt),
+                  ok: setup.lastInboundAt !== null,
+                },
+              ]}
+            />
 
             {/* Webhook URL (Read-Only Copyable) */}
             <div className="space-y-1">
@@ -1424,6 +1322,16 @@ function SettingsHubContent({
             )}
           </form>
 
+          <FactList
+            items={[
+              {
+                label: "Last verified answer from the main model",
+                value: formatWhen(setup.aiVerifiedAt, loadedAt),
+                ok: setup.aiReady,
+              },
+            ]}
+          />
+
           {/* 5 Compact Provider Cards in 3-Col Desktop Grid */}
           <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
             {/* Built-in Cloudflare Workers AI Card */}
@@ -1437,13 +1345,13 @@ function SettingsHubContent({
                     <h2 className="text-sm font-bold text-slate-900">Cloudflare Workers AI</h2>
                   </div>
                   <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-200">
-                    Zero-Key Built-in
+                    No key needed
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed text-slate-600">
-                  Runs directly on Cloudflare with no external API key needed — ideal as a
-                  zero-setup starter or automatic backup model.
+                  No extra account or key. Works once the app is deployed to Cloudflare.
                 </p>
+                <ProviderCost provider="cloudflare" />
               </div>
 
               <div className="space-y-2">
@@ -1476,8 +1384,10 @@ function SettingsHubContent({
             </section>
 
             {/* 4 External AI Provider Cards */}
-            {AI_PROVIDER_CARDS.map((card) => {
-              const fieldStatus = credentials.keys[card.keyName];
+            {AI_PROVIDERS.map((card) => {
+              if (!card.key) return null;
+              const { name: keyName, placeholder } = card.key;
+              const fieldStatus = credentials.keys[keyName];
               const inputVal = aiKeyInputs[card.provider] ?? "";
               const isVisible = Boolean(visibleAiKeys[card.provider]);
               const isSaving = Boolean(savingAiKey[card.provider]);
@@ -1496,6 +1406,7 @@ function SettingsHubContent({
                         <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
                           {card.description}
                         </p>
+                        <ProviderCost provider={card.provider} />
                       </div>
                       <StatusPill status={fieldStatus} />
                     </div>
@@ -1523,7 +1434,7 @@ function SettingsHubContent({
                             [card.provider]: e.target.value,
                           }))
                         }
-                        placeholder={card.placeholder}
+                        placeholder={placeholder}
                         autoComplete="off"
                         spellCheck={false}
                         className="h-9 w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-9 pl-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#00a884]"
@@ -1558,7 +1469,7 @@ function SettingsHubContent({
                         type="button"
                         disabled={isSaving || !inputVal.trim()}
                         onClick={() =>
-                          void handleSaveAiKey(card.provider, card.keyName, inputVal.trim())
+                          void handleSaveAiKey(card.provider, keyName, inputVal.trim())
                         }
                         className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#075e54] px-2.5 text-xs font-semibold text-white transition hover:bg-[#054a42] disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -1570,7 +1481,7 @@ function SettingsHubContent({
                         <button
                           type="button"
                           disabled={isSaving}
-                          onClick={() => void handleSaveAiKey(card.provider, card.keyName, null)}
+                          onClick={() => void handleSaveAiKey(card.provider, keyName, null)}
                           className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1649,13 +1560,13 @@ function SettingsHubContent({
                     Who Should the AI Reply To?
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Choose a safety mode, then click Save Auto-Reply Settings.
+                    Choose Off or Test Mode, then save. Going live has its own review.
                   </p>
                 </div>
 
                 <div
-                  role="radiogroup"
-                  aria-label="Auto-reply operating mode"
+                  role="group"
+                  aria-label="Reply mode"
                   className="grid grid-cols-3 gap-2"
                 >
                   {(
@@ -1685,13 +1596,28 @@ function SettingsHubContent({
                   ).map((mode) => {
                     const Icon = mode.icon;
                     const selected = operatingMode === mode.id;
+                    if (mode.id === "live" && savedMode !== "live") {
+                      return (
+                        <Link
+                          key={mode.id}
+                          to="/setup"
+                          search={{ step: "live" }}
+                          className="flex flex-col items-start rounded-xl border border-dashed border-slate-300 bg-white p-2.5 text-left transition hover:border-[#00a884]"
+                        >
+                          <Icon className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                          <span className="mt-2 text-xs font-bold text-slate-900">Go live…</span>
+                          <span className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                            Opens the final review.
+                          </span>
+                        </Link>
+                      );
+                    }
                     return (
                       <button
                         key={mode.id}
                         type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => setOperatingMode(mode.id)}
+                        aria-pressed={selected}
+                        onClick={() => setModeChoice(mode.id === "live" ? null : mode.id)}
                         className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition ${
                           selected
                             ? mode.activeBorder
@@ -1751,73 +1677,8 @@ function SettingsHubContent({
 
                 {/* Expand Test Phone Numbers ONLY when Test Mode is selected */}
                 {operatingMode === "test" ? (
-                  <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/45 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="test-phone-input" className="text-xs font-bold text-slate-800">
-                        Test Phone Numbers{" "}
-                        <span className="font-semibold text-amber-700">(Required)</span>
-                      </label>
-                      <span className="text-[10px] text-slate-500">Include country code</span>
-                    </div>
-
-                    <div className="flex gap-1.5">
-                      <input
-                        id="test-phone-input"
-                        type="tel"
-                        value={newPhoneInput}
-                        onChange={(e) => {
-                          setNewPhoneInput(e.target.value);
-                          if (phoneError) setPhoneError(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleAddTestPhone();
-                          }
-                        }}
-                        placeholder="+60 12-345 6789"
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#00a884]"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddTestPhone}
-                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Add</span>
-                      </button>
-                    </div>
-
-                    {phoneError && (
-                      <p role="alert" className="text-[11px] font-medium text-rose-700">
-                        {phoneError}
-                      </p>
-                    )}
-
-                    {testPhones.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {testPhones.map((phone) => (
-                          <span
-                            key={phone}
-                            className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-800 ring-1 ring-inset ring-slate-200"
-                          >
-                            <span>{phone}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveTestPhone(phone)}
-                              aria-label={`Remove test phone ${phone}`}
-                              className="rounded-full p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <X className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-slate-500">
-                        No test numbers added yet. Add your own WhatsApp number to test privately.
-                      </p>
-                    )}
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3">
+                    <TestPhoneEditor phones={testPhones} onChange={setTestPhones} />
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-500">
@@ -2017,129 +1878,7 @@ function SettingsHubContent({
           aria-labelledby={`${tabBaseId}-tab-security`}
           className="grid items-start gap-4 lg:grid-cols-2"
         >
-          {/* Left: MCP Bearer Token Card */}
-          <section className="saas-card min-w-0 space-y-3.5 rounded-2xl p-4 sm:p-5">
-            <div className="flex flex-wrap items-start justify-between gap-2.5">
-              <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#075e54]">
-                  <Wand2 className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900">
-                    AI Assistant Setup Token (MCP)
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    Lets Claude, ChatGPT, Codex, or Cursor configure your workspace, edit FAQs, and
-                    test replies.
-                  </p>
-                </div>
-              </div>
-              <StatusPill status={credentials.keys.MCP_BEARER_TOKEN} />
-            </div>
-
-            <div className="space-y-1">
-              <label
-                htmlFor="security-mcp-url"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                MCP Endpoint URL
-              </label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="security-mcp-url"
-                  type="text"
-                  readOnly
-                  value={mcpUrl}
-                  className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-800 select-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => void copyText("sec-mcp-url", mcpUrl)}
-                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  {copiedId === "sec-mcp-url" ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[#00a884]" aria-hidden="true" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      <span>Copy URL</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {revealedMcpToken && (
-              <div
-                role="status"
-                className="space-y-1.5 rounded-xl border border-emerald-300 bg-emerald-50 p-3"
-              >
-                <p className="text-xs font-semibold text-[#042f2a]">
-                  New Setup Token (copy now — shown once):
-                </p>
-                <div className="flex flex-col gap-1.5 sm:flex-row">
-                  <code className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 select-all">
-                    {revealedMcpToken}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void copyText("sec-mcp-token", revealedMcpToken)}
-                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#00a884] px-3 text-xs font-semibold text-white hover:bg-[#075e54]"
-                  >
-                    {copiedId === "sec-mcp-token" ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Copy Token</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {mcpFeedback && (
-              <p role="status" className="text-xs font-medium text-[#075e54]">
-                {mcpFeedback}
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                disabled={generatingMcp}
-                onClick={() => void handleGenerateMcpToken(credentials.mcpConfigured)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#075e54] px-3.5 text-xs font-semibold text-white transition hover:bg-[#054a42] disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${generatingMcp ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {generatingMcp
-                    ? "Generating…"
-                    : credentials.mcpConfigured
-                      ? "Rotate Setup Token"
-                      : "Generate Setup Token"}
-                </span>
-              </button>
-
-              <Link
-                to={"/setup" as never}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-50 px-3.5 text-xs font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-200 transition hover:bg-emerald-100"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-[#00a884]" aria-hidden="true" />
-                <span>Open Quick Setup (AI) Wizard</span>
-              </Link>
-            </div>
-          </section>
+          <McpAccessPanel hub={hub} />
 
           {/* Right: Admin Passcode & Production Security Card */}
           <section className="saas-card min-w-0 space-y-3.5 rounded-2xl p-4 sm:p-5">
@@ -2165,7 +1904,7 @@ function SettingsHubContent({
                         : "bg-emerald-50 text-[#075e54] ring-emerald-300"
                     }`}
                   >
-                    {hub.usingDevPasscode ? "Local Dev Fallback Active" : "Passcode Protected"}
+                    {hub.usingDevPasscode ? "Local passcode in use" : "Passcode Protected"}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
@@ -2185,18 +1924,12 @@ function SettingsHubContent({
                   : "border-slate-200 bg-slate-50 text-slate-700"
               }`}
             >
-              <p className="font-semibold">Production Fail-Closed Security Notice</p>
+              <p className="font-semibold">About your passcode</p>
               <p className="mt-1">
-                When deployed to a public URL (
-                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">PUBLIC_APP_URL</code>{" "}
-                set to your <code className="rounded bg-black/5 px-1 py-0.5 font-mono">https://</code>{" "}
-                domain), this app automatically disables the local dev fallback and refuses logins
-                unless a strong{" "}
-                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code>{" "}
-                Cloudflare Worker secret is configured. Changing{" "}
-                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code>{" "}
-                rotates the encryption key, so you will simply re-paste dashboard-saved keys
-                afterward.
+                A deployed app refuses every sign-in until{" "}
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono">ADMIN_PASSCODE</code> is
+                set in Cloudflare. The shared local passcode works only on your own computer. If you
+                change the passcode, paste your saved keys again, because it also encrypts them.
               </p>
             </div>
           </section>

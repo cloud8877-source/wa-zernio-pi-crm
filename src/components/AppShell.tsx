@@ -4,24 +4,24 @@ import {
   Briefcase,
   FlaskConical,
   Home,
+  ListChecks,
   LogOut,
   Menu,
   MessageCircle,
-  PauseCircle,
   Settings,
-  Sparkles,
   Users,
-  Wand2,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReplyStatus, UNKNOWN_REPLY_STATUS } from "../lib/reply-status";
+import { PauseButton } from "./PauseButton";
+import { ReplyStatusBadge } from "./ReplyStatusBadge";
 
 interface NavItem {
   label: string;
   to: string;
   icon: typeof Home;
   matchPrefix?: string;
-  badge?: string;
 }
 
 interface NavSection {
@@ -35,11 +35,10 @@ const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { label: "Home", to: "/", icon: Home },
       {
-        label: "Quick Setup (AI)",
+        label: "Setup",
         to: "/setup",
-        icon: Wand2,
+        icon: ListChecks,
         matchPrefix: "/setup",
-        badge: "MCP",
       },
     ],
   },
@@ -100,7 +99,8 @@ const ALL_NAV_ITEMS: readonly NavItem[] = NAV_SECTIONS.flatMap((section) => sect
 
 export interface AppShellProps {
   children: ReactNode;
-  globalPaused: boolean;
+  /** `null` when the status could not be loaded. */
+  replyStatus: ReplyStatus | null;
   onLogout: () => Promise<void> | void;
   loggingOut?: boolean;
 }
@@ -120,7 +120,7 @@ function getPageTitle(pathname: string): string {
 
 export function AppShell({
   children,
-  globalPaused,
+  replyStatus,
   onLogout,
   loggingOut = false,
 }: AppShellProps) {
@@ -183,17 +183,6 @@ export function AppShell({
                       />
                       <span className="truncate leading-snug">{item.label}</span>
                     </span>
-                    {item.badge && (
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold tracking-wide uppercase ${
-                          active
-                            ? "bg-[#00a884] text-white"
-                            : "bg-emerald-400/20 text-[#7ef2d4] ring-1 ring-inset ring-emerald-300/30"
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
                   </Link>
                 </li>
               );
@@ -214,52 +203,24 @@ export function AppShell({
           WhatsApp AI Reply
         </div>
         <p className="truncate text-[10px] font-medium text-emerald-200/75">
-          Business Concierge &amp; CRM
+          AI replies &amp; CRM
         </p>
       </div>
     </div>
   );
 
-  const sidebarFooterCard = (onNavigate?: () => void) => (
-    <div className="shrink-0 space-y-1.5 border-t border-white/10 p-2.5">
-      <Link
-        to={"/settings" as never}
-        search={{ tab: "behavior" } as never}
-        onClick={onNavigate}
-        className={`flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold ring-1 ring-inset transition-colors ${
-          globalPaused
-            ? "bg-amber-400/15 text-amber-100 ring-amber-300/35 hover:bg-amber-400/20"
-            : "bg-emerald-400/15 text-emerald-50 ring-emerald-300/30 hover:bg-emerald-400/20"
-        }`}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          {globalPaused ? (
-            <PauseCircle className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
-          ) : (
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#7ef2d4]" aria-hidden="true" />
-          )}
-          <span className="truncate">
-            {globalPaused ? "Auto-Reply Paused" : "Auto-Reply Ready"}
-          </span>
-        </span>
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            globalPaused ? "bg-amber-400" : "bg-[#4ade80] shadow-[0_0_8px_#4ade80]"
-          }`}
-          aria-hidden="true"
-        />
-      </Link>
+  const status = replyStatus ?? UNKNOWN_REPLY_STATUS;
 
+  const sidebarFooterCard = (onNavigate?: () => void) => (
+    <div className="shrink-0 border-t border-white/10 p-2.5">
       <Link
-        to={"/setup" as never}
+        to="/setup"
+        search={{ step: "live" }}
         onClick={onNavigate}
-        className="flex items-center justify-between rounded-lg bg-white/6 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100/85 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/12 hover:text-white"
+        className="block rounded-lg bg-white/8 px-2.5 py-2 text-xs ring-1 ring-inset ring-white/15 transition-colors hover:bg-white/15"
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <Wand2 className="h-3.5 w-3.5 shrink-0 text-[#7ef2d4]" aria-hidden="true" />
-          <span className="truncate">Guided AI Setup</span>
-        </span>
-        <span className="shrink-0 text-[10px] font-semibold text-[#7ef2d4]">Open →</span>
+        <span className="font-semibold text-white">AI replies: {status.label}</span>
+        <span className="mt-0.5 block leading-snug text-emerald-100/80">{status.detail}</span>
       </Link>
     </div>
   );
@@ -357,23 +318,15 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Link
-              to={"/settings" as never}
-              search={{ tab: "behavior" } as never}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold ring-1 ring-inset transition-colors ${
-                globalPaused
-                  ? "bg-amber-50 text-amber-800 ring-amber-300/90 hover:bg-amber-100"
-                  : "bg-emerald-50 text-[#075e54] ring-emerald-300/80 hover:bg-emerald-100"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  globalPaused ? "bg-amber-500" : "bg-[#00a884]"
-                }`}
-                aria-hidden="true"
-              />
-              <span>{globalPaused ? "AI Paused" : "AI Active"}</span>
+            <Link to="/setup" search={{ step: "live" }} className="rounded-full">
+              <ReplyStatusBadge status={status} prefix="AI: " />
             </Link>
+            {replyStatus?.mode !== "off" && (
+              <PauseButton
+                label="Pause"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-rose-700 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-60"
+              />
+            )}
 
             <button
               type="button"

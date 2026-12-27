@@ -5,17 +5,19 @@ import {
   BookOpen,
   Bot,
   Building2,
-  CheckCircle2,
-  Circle,
   Clock,
   FlaskConical,
+  ListChecks,
   MessageSquare,
-  PauseCircle,
   Sparkles,
   UserCheck,
   Wallet,
-  Wand2,
 } from "lucide-react";
+import { ReplyStatusBadge } from "../components/ReplyStatusBadge";
+import { StartChoices } from "../components/StartChoices";
+import { getNextStep, getSetupProgress, SETUP_STEPS } from "../lib/onboarding";
+import { parseTestPhones } from "../lib/phone";
+import { getChatReplyStatus, getReplyStatus } from "../lib/reply-status";
 import {
   getDashboardOverviewFn,
   type ConversationRow,
@@ -169,7 +171,7 @@ function OverviewPage() {
   const loaderData = Route.useLoaderData();
   if (!loaderData) return null;
   const { data, loadedAt } = loaderData;
-  const { conversations, contactsCount, deals, kbDocuments, profile, globalPaused, setup } = data;
+  const { conversations, contactsCount, deals, kbDocuments, profile, setup } = data;
 
   const openConversations = conversations.filter((c) => c.status === "open").length;
   const pendingHuman = conversations.filter((c) => c.status === "pending_human").length;
@@ -187,39 +189,13 @@ function OverviewPage() {
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 8);
 
-  const setupIncomplete = setup.stepsCompleted < setup.totalSteps;
-  const progressPct = Math.round((setup.stepsCompleted / Math.max(1, setup.totalSteps)) * 100);
-
-  const setupSteps = [
-    { label: "Zernio Key", done: setup.zernioReady },
-    { label: "WhatsApp Number", done: setup.whatsappConnected },
-    { label: "Webhook", done: setup.webhookReady },
-    { label: "AI Engine", done: setup.aiReady },
-    { label: "Business Knowledge", done: setup.kbReady },
-  ];
-
-  const effectiveMode: "off" | "test" | "live" = globalPaused ? "off" : setup.operatingMode;
-  const modeMeta =
-    effectiveMode === "live"
-      ? {
-          label: "Live",
-          desc: "Replying to real customers automatically",
-          badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
-          dotClass: "bg-[#00a884]",
-        }
-      : effectiveMode === "test"
-        ? {
-            label: "Test",
-            desc: "Replying only to your saved test numbers",
-            badgeClass: "border-sky-200 bg-sky-50 text-sky-800",
-            dotClass: "bg-sky-500",
-          }
-        : {
-            label: "Off",
-            desc: "Auto-replies are paused right now",
-            badgeClass: "border-slate-200 bg-slate-100 text-slate-700",
-            dotClass: "bg-slate-400",
-          };
+  const status = getReplyStatus(data);
+  const testPhones = parseTestPhones(profile.testPhonesJson);
+  const progress = getSetupProgress(data);
+  const nextStep = SETUP_STEPS.find((step) => step.id === getNextStep(data));
+  const setupIncomplete = progress.done < progress.total;
+  const firstRun = setupIncomplete && !setup.whatsappConnected;
+  const hasActivity = conversations.length > 0 || deals.length > 0 || contactsCount > 0;
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-3.5 sm:px-5 lg:px-6">
@@ -228,7 +204,7 @@ function OverviewPage() {
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-[#075e54]">
             <Sparkles className="h-3 w-3 text-[#00a884]" aria-hidden="true" />
-            WhatsApp AI Concierge
+            WhatsApp AI Reply
           </span>
           <p className="text-sm text-slate-600">
             <span className="font-semibold text-slate-900 tabular-nums">
@@ -261,241 +237,178 @@ function OverviewPage() {
         </div>
       </div>
 
-      {/* Slim Setup Readiness Banner */}
-      {setupIncomplete && (
-        <section
-          aria-labelledby="setup-readiness-heading"
-          className="rounded-2xl border border-emerald-200/90 bg-gradient-to-r from-emerald-50 via-white to-sky-50/70 px-4 py-3 shadow-xs"
-        >
-          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
-              <div className="flex shrink-0 items-center gap-2">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#075e54] text-white shadow-xs">
-                  <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-                <div className="leading-tight">
-                  <h2
-                    id="setup-readiness-heading"
-                    className="text-sm font-semibold text-slate-900"
-                  >
-                    Setup Readiness
-                  </h2>
-                  <p className="text-[11px] font-medium text-[#075e54] tabular-nums">
-                    {setup.stepsCompleted}/{setup.totalSteps} done ({progressPct}%)
-                  </p>
-                </div>
-              </div>
-
-              <div
-                role="progressbar"
-                aria-label="Setup progress"
-                aria-valuemin={0}
-                aria-valuemax={setup.totalSteps}
-                aria-valuenow={setup.stepsCompleted}
-                className="h-2 w-28 shrink-0 overflow-hidden rounded-full bg-emerald-100"
-              >
-                <div
-                  className="h-full rounded-full bg-[#00a884] transition-all"
-                  style={{ width: `${Math.max(4, progressPct)}%` }}
-                />
-              </div>
-
-              <ul className="flex flex-wrap items-center gap-1.5" aria-label="Setup checklist">
-                {setupSteps.map((step) => (
-                  <li
-                    key={step.label}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                      step.done
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                        : "border-slate-200 bg-white text-slate-600"
-                    }`}
-                  >
-                    {step.done ? (
-                      <CheckCircle2
-                        className="h-3 w-3 text-[#00a884]"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Circle className="h-2.5 w-2.5 text-slate-300" aria-hidden="true" />
-                    )}
-                    <span>{step.label}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <a
-              href="/setup"
-              className="inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#075e54] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#054a42]"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#7ef2d4]" aria-hidden="true" />
-              Open Quick Setup (AI)
-            </a>
+      {firstRun && (
+        <section aria-labelledby="start-heading" className="space-y-3">
+          <div>
+            <h1 id="start-heading" className="text-xl font-bold tracking-tight text-slate-950">
+              Let AI answer your WhatsApp customers
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              See how it works first, or connect your number and test it on your own phone.
+            </p>
           </div>
+          <StartChoices />
         </section>
       )}
 
-      {/* Emergency Pause Banner */}
-      {globalPaused && (
-        <div
-          role="alert"
-          className="flex flex-col gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-rose-950 shadow-xs sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex items-center gap-2.5">
-            <PauseCircle className="h-4.5 w-4.5 shrink-0 text-rose-600" aria-hidden="true" />
-            <p className="text-xs sm:text-sm">
-              <strong className="font-semibold">Auto-replies are paused for everyone.</strong>{" "}
-              <span className="text-rose-800">
-                New messages still appear in Chats and Test Replies stays available.
-              </span>
-            </p>
-          </div>
-          <Link
-            to="/settings"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-800"
-          >
-            Resume in Settings
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
+      <section
+        aria-label="Reply status"
+        className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+          <ReplyStatusBadge status={status} prefix="AI replies: " />
+          <span className="text-slate-700">{status.detail}</span>
         </div>
-      )}
+        {setupIncomplete ? (
+          <Link
+            to="/setup"
+            search={{ step: nextStep?.id }}
+            className="inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#075e54] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#054a42]"
+          >
+            {progress.done} of {progress.total} steps done. Next: {nextStep?.title}
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </Link>
+        ) : (
+          <Link
+            to="/setup"
+            search={{ step: "live" }}
+            className="shrink-0 text-xs font-semibold text-[#075e54] hover:text-[#00a884]"
+          >
+            Check the live review
+          </Link>
+        )}
+      </section>
 
       {/* Single-row 6-column KPI Strip */}
-      <section
-        aria-label="Key metrics"
-        className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6"
-      >
-        <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Open Chats
-            </span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#00a884]">
-              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {openConversations}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500">
-            {conversations.length} total chat{conversations.length === 1 ? "" : "s"}
-          </p>
-        </div>
-
-        <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Needs a Person
-            </span>
-            <span
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                pendingHuman > 0
-                  ? "bg-amber-50 text-amber-600"
-                  : "bg-slate-100 text-slate-500"
-              }`}
-            >
-              <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {pendingHuman}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500">
-            {pendingHuman > 0 ? "Waiting for handover" : "No pending handovers"}
-          </p>
-        </div>
-
-        <div
-          className={`min-w-0 rounded-2xl border p-3.5 shadow-xs ${
-            expiringSoon > 0
-              ? "border-amber-200 bg-amber-50/40"
-              : "border-slate-200/80 bg-white"
-          }`}
+      {hasActivity && (
+        <section
+          aria-label="Key metrics"
+          className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              24h Alerts
-            </span>
-            <span
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                expiringSoon > 0
-                  ? "bg-amber-100 text-amber-700"
-                  : "bg-sky-50 text-sky-600"
-              }`}
-            >
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
+          <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Open Chats
+              </span>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#00a884]">
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+              {openConversations}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-500">
+              {conversations.length} total chat{conversations.length === 1 ? "" : "s"}
+            </p>
           </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {expiringSoon}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-600">
-            {expiringSoon > 0 ? "Reply window expiring" : "All windows healthy"}
-          </p>
-        </div>
 
-        <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Pipeline (MYR)
-            </span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#075e54]">
-              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </div>
-          <p className="mt-2 truncate text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {formatMyr(activePipelineMinor, "MYR")}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500 tabular-nums">
-            Won: {formatMyr(wonMinor, "MYR")} ({deals.filter((d) => d.stage === "won").length})
-          </p>
-        </div>
-
-        <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Knowledge
-            </span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
-              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {readyDocs}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500">
-            {kbDocuments.length} saved · {queuedDocs} queued
-          </p>
-        </div>
-
-        <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              AI Mode
-            </span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-700">
-              <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </div>
-          <div className="mt-2 flex items-center gap-1.5">
-            <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-bold ${modeMeta.badgeClass}`}
-            >
+          <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Needs a Person
+              </span>
               <span
-                className={`h-1.5 w-1.5 rounded-full ${modeMeta.dotClass}`}
-                aria-hidden="true"
-              />
-              {modeMeta.label}
-            </span>
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                  pendingHuman > 0
+                    ? "bg-amber-50 text-amber-600"
+                    : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+              {pendingHuman}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-500">
+              {pendingHuman > 0 ? "Waiting for handover" : "No pending handovers"}
+            </p>
           </div>
-          <p
-            className="mt-1 truncate font-mono text-[11px] text-slate-500"
-            title={`${profile.primaryProvider}/${profile.primaryModel}`}
+
+          <div
+            className={`min-w-0 rounded-2xl border p-3.5 shadow-xs ${
+              expiringSoon > 0
+                ? "border-amber-200 bg-amber-50/40"
+                : "border-slate-200/80 bg-white"
+            }`}
           >
-            {profile.primaryModel}
-          </p>
-        </div>
-      </section>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                24h Alerts
+              </span>
+              <span
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                  expiringSoon > 0
+                    ? "bg-amber-100 text-amber-700"
+                    : "bg-sky-50 text-sky-600"
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+              {expiringSoon}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-600">
+              {expiringSoon > 0 ? "Reply window expiring" : "All windows healthy"}
+            </p>
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Pipeline (MYR)
+              </span>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-[#075e54]">
+                <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <p className="mt-2 truncate text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+              {formatMyr(activePipelineMinor, "MYR")}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-500 tabular-nums">
+              Won: {formatMyr(wonMinor, "MYR")} ({deals.filter((d) => d.stage === "won").length})
+            </p>
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Knowledge
+              </span>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+              {readyDocs}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-500">
+              {kbDocuments.length} saved · {queuedDocs} queued
+            </p>
+          </div>
+
+          <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                AI Mode
+              </span>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-700">
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </div>
+            <div className="mt-2 flex items-center gap-1.5">
+              <ReplyStatusBadge status={status} />
+            </div>
+            <p
+              className="mt-1 truncate font-mono text-[11px] text-slate-500"
+              title={`${profile.primaryProvider}/${profile.primaryModel}`}
+            >
+              {profile.primaryModel}
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Main Content Split: Recent WhatsApp Chats + Quick Actions */}
       <div className="grid items-start gap-4 lg:grid-cols-12">
@@ -529,8 +442,8 @@ function OverviewPage() {
               </div>
               <p className="mt-2.5 text-sm font-medium text-slate-900">No chats yet</p>
               <p className="mt-1 max-w-sm text-xs text-slate-500">
-                Once your WhatsApp number is connected, incoming customer messages will show up
-                here. In the meantime, practice in Test Replies!
+                Messages appear here after you connect your WhatsApp number. Until then, you can
+                practice in Test Replies.
               </p>
               <a
                 href="/playground"
@@ -572,11 +485,13 @@ function OverviewPage() {
                             </span>
                           )}
                           <StatusBadge status={conv.status} />
-                          {conv.aiPaused && (
-                            <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
-                              AI paused
-                            </span>
-                          )}
+                          <ReplyStatusBadge
+                            status={getChatReplyStatus(
+                              status,
+                              { aiPaused: conv.aiPaused, phone: conv.contactPhone },
+                              testPhones,
+                            )}
+                          />
                           {conv.windowExpiringFlag && (
                             <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                               24h expiring
@@ -624,16 +539,16 @@ function OverviewPage() {
           </h2>
 
           <a
-            href="/setup"
+            href="/setup?step=business"
             className="group flex items-start gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs transition hover:border-[#00a884]/50 hover:shadow-sm"
           >
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
-              <Wand2 className="h-4.5 w-4.5" aria-hidden="true" />
+              <ListChecks className="h-4.5 w-4.5" aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Let AI Set Up via MCP
+                  Answer questions about your business
                 </h3>
                 <ArrowRight
                   className="h-4 w-4 shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[#00a884]"
@@ -641,8 +556,7 @@ function OverviewPage() {
                 />
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                Copy one setup prompt into Claude or ChatGPT to connect your number, webhook, and
-                FAQ in minutes.
+                Hours, prices, booking and policies become the facts your AI replies from.
               </p>
             </div>
           </a>
@@ -663,8 +577,7 @@ function OverviewPage() {
                 />
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                Use starter templates or paste your prices, hours, and refund rules so the AI gives
-                accurate answers.
+                Use a starter template, or paste a price list or policy you already have.
               </p>
             </div>
           </Link>

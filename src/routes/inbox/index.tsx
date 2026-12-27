@@ -5,12 +5,13 @@ import {
   ChevronRight,
   FlaskConical,
   MessageSquare,
-  PauseCircle,
   Search,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { ReplyStatusBadge } from "../../components/ReplyStatusBadge";
+import { parseTestPhones } from "../../lib/phone";
+import { getChatReplyStatus, getReplyStatus, UNKNOWN_REPLY_STATUS } from "../../lib/reply-status";
 import {
   type EnrichedConversationRow,
   getDashboardOverviewFn,
@@ -85,19 +86,22 @@ export const Route = createFileRoute("/inbox/")({
     if (!context.authenticated) {
       return {
         conversations: [] as EnrichedConversationRow[],
-        globalPaused: false,
+        replyStatus: null,
+        testPhones: [] as string[],
       };
     }
     try {
       const overview = await getDashboardOverviewFn();
       return {
         conversations: overview.conversations,
-        globalPaused: overview.globalPaused,
+        replyStatus: getReplyStatus(overview),
+        testPhones: parseTestPhones(overview.profile.testPhonesJson),
       };
     } catch {
       return {
         conversations: [] as EnrichedConversationRow[],
-        globalPaused: false,
+        replyStatus: null,
+        testPhones: [] as string[],
       };
     }
   },
@@ -105,7 +109,7 @@ export const Route = createFileRoute("/inbox/")({
 });
 
 function InboxPage() {
-  const { conversations, globalPaused } = Route.useLoaderData();
+  const { conversations, replyStatus, testPhones } = Route.useLoaderData();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [query, setQuery] = useState("");
 
@@ -137,23 +141,16 @@ function InboxPage() {
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-3.5 px-4 py-3.5 sm:px-5 lg:px-6">
-      {globalPaused && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 sm:text-sm"
-        >
-          <div className="flex items-center gap-2">
-            <PauseCircle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-            <span>
-              <strong>AI auto-replies are paused.</strong> New customer messages still appear here
-              so your team can reply manually.
-            </span>
-          </div>
+      {replyStatus?.tone !== "live" && (
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 shadow-xs sm:text-sm">
+          <ReplyStatusBadge status={replyStatus ?? UNKNOWN_REPLY_STATUS} prefix="AI replies: " />
+          <span>{(replyStatus ?? UNKNOWN_REPLY_STATUS).detail}</span>
           <Link
-            to={"/settings" as never}
-            className="text-xs font-semibold text-amber-900 underline hover:text-amber-700"
+            to="/setup"
+            search={{ step: "live" }}
+            className="font-semibold text-[#075e54] hover:text-[#00a884]"
           >
-            Manage in Settings
+            Change
           </Link>
         </div>
       )}
@@ -300,17 +297,13 @@ function InboxPage() {
                           </span>
                         )}
 
-                        {conv.aiPaused ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-inset ring-slate-300">
-                            <PauseCircle className="h-3 w-3 text-slate-500" aria-hidden="true" />
-                            <span>AI Paused</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-600/20">
-                            <Sparkles className="h-3 w-3 text-[#00a884]" aria-hidden="true" />
-                            <span>AI Active</span>
-                          </span>
-                        )}
+                        <ReplyStatusBadge
+                          status={getChatReplyStatus(
+                            replyStatus,
+                            { aiPaused: conv.aiPaused, phone: conv.contactPhone },
+                            testPhones,
+                          )}
+                        />
 
                         {conv.status === "pending_human" && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-300">

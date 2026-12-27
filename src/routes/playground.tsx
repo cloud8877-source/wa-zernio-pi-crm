@@ -20,7 +20,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { PreviewSourceBadge } from "../components/PreviewSourceBadge";
 import { WhatsAppBubblePreview } from "../components/WhatsAppBubblePreview";
+import { decodeModel, encodeModel, modelOptionsWithCurrent } from "../lib/ai-providers";
+import { describePreviewSource, type PreviewSource } from "../lib/preview-source";
 import type { PlaygroundRunResult } from "../server/do/conversation-agent";
 import {
   getDashboardOverviewFn,
@@ -39,8 +42,7 @@ interface SimulatedTurn {
   role: "user" | "assistant";
   text?: string;
   bubbles?: CompiledZernioBubble[];
-  model?: string;
-  latencyMs?: number;
+  source?: PreviewSource;
   timeLabel: string;
 }
 
@@ -110,22 +112,16 @@ function PlaygroundPage() {
   const search = Route.useSearch();
   const { profile, initialSessionKey } = Route.useLoaderData();
 
-  const defaultModelValue = (() => {
-    const prov = profile?.primaryProvider ?? SUPPORTED_MODEL_OPTIONS[0].provider;
-    const mod = profile?.primaryModel ?? SUPPORTED_MODEL_OPTIONS[0].modelId;
-    const matched = SUPPORTED_MODEL_OPTIONS.find(
-      (opt) => opt.provider === prov && opt.modelId === mod,
-    );
-    return matched
-      ? `${matched.provider}::${matched.modelId}`
-      : `${SUPPORTED_MODEL_OPTIONS[0].provider}::${SUPPORTED_MODEL_OPTIONS[0].modelId}`;
-  })();
+  const defaultOption = SUPPORTED_MODEL_OPTIONS[0];
+  const savedProvider = profile?.primaryProvider ?? defaultOption.provider;
+  const savedModel = profile?.primaryModel ?? defaultOption.modelId;
+  const modelOptions = modelOptionsWithCurrent(savedProvider, savedModel);
 
   const [systemPrompt, setSystemPrompt] = useState(
     profile?.systemPrompt ??
       "You handle inbound WhatsApp inquiries politely and concisely. Qualify leads, answer factual questions using Business Knowledge, and hand over refund requests or requests to speak with a person.",
   );
-  const [selectedModel, setSelectedModel] = useState(defaultModelValue);
+  const [selectedModel, setSelectedModel] = useState(encodeModel(savedProvider, savedModel));
   const [ragNamespace, setRagNamespace] = useState(profile?.ragNamespace ?? "default");
   const [simulatedWindowClosed, setSimulatedWindowClosed] = useState(false);
   const [forkFromLive, setForkFromLive] = useState(
@@ -161,7 +157,7 @@ function PlaygroundPage() {
     const trimmed = rawText.trim();
     if (!trimmed || running) return;
 
-    const [provider, modelId] = selectedModel.split("::");
+    const { provider, modelId } = decodeModel(selectedModel);
     const userTurn: SimulatedTurn = {
       id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: "user",
@@ -189,6 +185,7 @@ function PlaygroundPage() {
         },
       });
 
+      const source = describePreviewSource(result, { provider, modelId });
       setLastResult(result);
       setTurns((prev) => [
         ...prev,
@@ -196,13 +193,12 @@ function PlaygroundPage() {
           id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: "assistant",
           bubbles: result.bubbles,
-          model: result.model,
-          latencyMs: result.latencyMs,
+          source,
           timeLabel: formatClock(),
         },
       ]);
       setStatusAnnouncement(
-        `AI replied with ${result.bubbles.length} WhatsApp bubble${result.bubbles.length === 1 ? "" : "s"} in ${result.latencyMs} milliseconds.`,
+        `${source.label}. ${result.bubbles.length} message${result.bubbles.length === 1 ? "" : "s"} in the preview.`,
       );
     } catch (err) {
       setErrorMessage(
@@ -247,7 +243,7 @@ function PlaygroundPage() {
             <span>Safe Sandbox</span>
           </span>
           <p className="text-xs text-slate-600 sm:text-sm">
-            Zero messages sent to real customers and zero live CRM changes.
+            Nothing here goes to customers. A real AI model may charge for each reply.
           </p>
         </div>
 
@@ -270,7 +266,7 @@ function PlaygroundPage() {
         {/* Left pane: Configuration */}
         <section
           aria-labelledby="playground-config-heading"
-          className="flex min-h-0 flex-col gap-3.5 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs lg:col-span-3"
+          className="flex min-h-0 flex-col gap-3.5 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs max-lg:order-2 lg:col-span-3"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2
@@ -305,10 +301,10 @@ function PlaygroundPage() {
               onChange={(event) => setSelectedModel(event.target.value)}
               className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-2xs"
             >
-              {SUPPORTED_MODEL_OPTIONS.map((opt) => (
+              {modelOptions.map((opt) => (
                 <option
-                  key={`${opt.provider}::${opt.modelId}`}
-                  value={`${opt.provider}::${opt.modelId}`}
+                  key={encodeModel(opt.provider, opt.modelId)}
+                  value={encodeModel(opt.provider, opt.modelId)}
                 >
                   {opt.label}
                 </option>
@@ -478,7 +474,7 @@ function PlaygroundPage() {
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold">WhatsApp AI Preview</p>
                 <p className="truncate text-xs text-emerald-100">
-                  Safe Sandbox · Nothing Sent to Customers
+                  Practice chat. Nothing is sent.
                 </p>
               </div>
             </div>
@@ -493,8 +489,7 @@ function PlaygroundPage() {
           {/* Chat Canvas */}
           <div className="wa-chat-canvas flex-1 space-y-3 overflow-y-auto px-4 py-4">
             <div className="mx-auto max-w-sm rounded-xl bg-amber-50/95 px-3 py-1.5 text-center text-[11px] font-medium text-amber-900 shadow-2xs ring-1 ring-amber-200/80">
-              Practice safely here — zero real WhatsApp messages are sent and no customer records
-              are modified.
+              Each answer is labelled, so you can see whether your AI model wrote it.
             </div>
 
             {turns.length === 0 && (
@@ -506,8 +501,7 @@ function PlaygroundPage() {
                   Pretend you're a customer
                 </p>
                 <p className="mt-1 max-w-xs text-xs text-slate-600">
-                  Send a test message below or tap a quick prompt. Quick-reply buttons and list
-                  items in the preview work just like real WhatsApp!
+                  Type a message below or tap a quick prompt.
                 </p>
               </div>
             )}
@@ -533,6 +527,7 @@ function PlaygroundPage() {
                       />
                     </div>
                   ))}
+                  {turn.source && <PreviewSourceBadge source={turn.source} />}
                 </div>
               ),
             )}
@@ -593,7 +588,7 @@ function PlaygroundPage() {
         {/* Right pane: Execution Trace & Shadow CRM Inspector */}
         <section
           aria-labelledby="inspector-heading"
-          className="flex min-h-0 flex-col gap-3.5 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs lg:col-span-4"
+          className="flex min-h-0 flex-col gap-3.5 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs max-lg:order-3 lg:col-span-4"
         >
           <div className="border-b border-slate-100 pb-3">
             <h2

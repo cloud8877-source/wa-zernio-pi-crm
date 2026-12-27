@@ -9,6 +9,7 @@ import {
 import { AlertCircle, Eye, EyeOff, Lock, MessageSquare, ShieldCheck } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { AppShell } from "../components/AppShell";
+import { getReplyStatus, type ReplyStatus } from "../lib/reply-status";
 import {
   getAuthSessionFn,
   getDashboardOverviewFn,
@@ -22,9 +23,12 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "WA Zernio CRM · Pi SDK" },
+      { title: "WhatsApp AI Reply" },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+    ],
   }),
   beforeLoad: async () => {
     const session = await getAuthSessionFn();
@@ -34,19 +38,19 @@ export const Route = createRootRoute({
     };
   },
   loader: async ({ context }) => {
-    let globalPaused = false;
+    // Stays `null` when the status can't be loaded, so the app never shows a guess.
+    let replyStatus: ReplyStatus | null = null;
     if (context.authenticated) {
       try {
-        const overview = await getDashboardOverviewFn();
-        globalPaused = overview.globalPaused;
+        replyStatus = getReplyStatus(await getDashboardOverviewFn());
       } catch {
-        globalPaused = false;
+        replyStatus = null;
       }
     }
     return {
       authenticated: context.authenticated,
       usingDevFallback: context.usingDevFallback,
-      globalPaused,
+      replyStatus,
     };
   },
   shellComponent: RootShell,
@@ -69,7 +73,7 @@ function RootShell({ children }: { children: ReactNode }) {
 }
 
 function RootLayout() {
-  const { authenticated, usingDevFallback, globalPaused } = Route.useLoaderData();
+  const { authenticated, usingDevFallback, replyStatus } = Route.useLoaderData();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -93,7 +97,7 @@ function RootLayout() {
   }
 
   return (
-    <AppShell globalPaused={globalPaused} onLogout={handleLogout} loggingOut={loggingOut}>
+    <AppShell replyStatus={replyStatus} onLogout={handleLogout} loggingOut={loggingOut}>
       <Outlet />
     </AppShell>
   );
@@ -190,25 +194,18 @@ function AdminPasscodeSignIn({
             <MessageSquare className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight text-slate-900">
-                WA Zernio CRM
-              </span>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-600/20">
-                Pi SDK
-              </span>
-            </div>
-            <p className="text-xs text-slate-500">WhatsApp Business Concierge</p>
+            <p className="text-sm font-bold tracking-tight text-slate-900">WhatsApp AI Reply</p>
+            <p className="text-xs text-slate-500">AI replies and customer records</p>
           </div>
         </div>
 
         <div className="mt-6">
           <h1 className="text-xl font-bold tracking-tight text-slate-950">
-            Admin Passcode Sign-In
+            Sign in
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Enter your workspace admin passcode to access live conversations, CRM deals, and the
-            sandbox playground.
+            Enter the admin passcode chosen when this app was installed. Signing in does not turn AI
+            replies on.
           </p>
         </div>
 
@@ -256,7 +253,7 @@ function AdminPasscodeSignIn({
               }}
               className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-amber-700 disabled:opacity-60"
             >
-              One-Click Preview Sign-In
+              Sign in locally
             </button>
           </div>
         )}
@@ -308,7 +305,7 @@ function AdminPasscodeSignIn({
               </button>
             </div>
             <p id="passcode-hint" className="text-xs text-slate-500">
-              Sessions are stored in an HttpOnly HMAC-signed cookie for 7 days.
+              You stay signed in on this device for 7 days.
             </p>
           </div>
 
@@ -328,7 +325,7 @@ function AdminPasscodeSignIn({
             disabled={submitting}
             className="flex min-h-12 w-full items-center justify-center rounded-xl bg-[#075e54] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#054a42] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {submitting ? "Verifying passcode…" : "Unlock Workspace"}
+            {submitting ? "Checking…" : "Sign in"}
           </button>
         </form>
       </div>

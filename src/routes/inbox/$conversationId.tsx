@@ -15,7 +15,6 @@ import {
   Phone,
   PlayCircle,
   Send,
-  Sparkles,
   User,
   Users,
 } from "lucide-react";
@@ -25,12 +24,17 @@ import {
   useRef,
   useState,
 } from "react";
+import { ReplyStatusBadge } from "../../components/ReplyStatusBadge";
 import {
   renderWhatsAppText,
   WhatsAppBubblePreview,
 } from "../../components/WhatsAppBubblePreview";
+import { describeSentReply } from "../../lib/human-reply";
+import { parseTestPhones } from "../../lib/phone";
+import { getChatReplyStatus, getReplyStatus } from "../../lib/reply-status";
 import {
   getConversationThreadFn,
+  getDashboardOverviewFn,
   type MessageRow,
   sendHumanWhatsAppReplyFn,
   toggleConversationAiFn,
@@ -134,12 +138,20 @@ export const Route = createFileRoute("/inbox/$conversationId")({
     if (!context.authenticated) {
       return {
         thread: null,
+        replyStatus: null,
+        testPhones: [] as string[],
         loadedAt: Date.now(),
       };
     }
-    const thread = await getConversationThreadFn({ data: params.conversationId });
+    const [thread, overview] = await Promise.all([
+      getConversationThreadFn({ data: params.conversationId }),
+      // The chat stays usable if this fails. The badge then says the status is unavailable.
+      getDashboardOverviewFn().catch(() => null),
+    ]);
     return {
       thread,
+      replyStatus: overview && getReplyStatus(overview),
+      testPhones: parseTestPhones(overview?.profile.testPhonesJson),
       loadedAt: Date.now(),
     };
   },
@@ -147,7 +159,7 @@ export const Route = createFileRoute("/inbox/$conversationId")({
 });
 
 function ConversationThreadPage() {
-  const { thread, loadedAt } = Route.useLoaderData();
+  const { thread, replyStatus, testPhones, loadedAt } = Route.useLoaderData();
   const router = useRouter();
 
   const [togglingAi, setTogglingAi] = useState(false);
@@ -158,7 +170,7 @@ function ConversationThreadPage() {
   const [templateParamsText, setTemplateParamsText] = useState("");
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "simulated" | "error";
     message: string;
     warnings?: string[];
   } | null>(null);
@@ -194,6 +206,12 @@ function ConversationThreadPage() {
 
   const windowClosed =
     contact?.lastInboundAt == null || loadedAt - contact.lastInboundAt >= META_WINDOW_MS;
+
+  const chatStatus = getChatReplyStatus(
+    replyStatus,
+    { aiPaused: conversation.aiPaused, phone: contact?.waPhone },
+    testPhones,
+  );
 
   const handleToggleAi = async () => {
     setTogglingAi(true);
@@ -259,8 +277,7 @@ function ConversationThreadPage() {
         setTemplateParamsText("");
       }
       setFeedback({
-        kind: "success",
-        message: `Sent ${res.sent} message${res.sent === 1 ? "" : "s"} via Zernio (AI paused for human takeover).`,
+        ...describeSentReply(res),
         warnings: res.warnings,
       });
       await router.invalidate();
@@ -312,17 +329,7 @@ function ConversationThreadPage() {
                   {displayName}
                 </h1>
 
-                {conversation.aiPaused ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-300">
-                    <PauseCircle className="h-3 w-3 text-amber-600" aria-hidden="true" />
-                    <span>AI Paused</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-600/20">
-                    <Sparkles className="h-3 w-3 text-[#00a884]" aria-hidden="true" />
-                    <span>AI Active</span>
-                  </span>
-                )}
+                <ReplyStatusBadge status={chatStatus} />
 
                 {conversation.windowExpiringFlag ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 ring-1 ring-inset ring-rose-300">
@@ -552,7 +559,9 @@ function ConversationThreadPage() {
               className={`mb-2 space-y-1 rounded-lg border px-3 py-1.5 text-xs ${
                 feedback.kind === "error"
                   ? "border-rose-200 bg-rose-50 text-rose-800"
-                  : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                  : feedback.kind === "simulated"
+                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-900"
               }`}
             >
               <p className="font-medium">{feedback.message}</p>
@@ -689,17 +698,10 @@ function ConversationThreadPage() {
             <div className="flex items-center justify-between gap-2">
               <dt className="text-slate-500">AI State</dt>
               <dd>
-                {conversation.aiPaused ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-300">
-                    Paused
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#075e54] ring-1 ring-inset ring-emerald-600/20">
-                    Active
-                  </span>
-                )}
+                <ReplyStatusBadge status={chatStatus} />
               </dd>
             </div>
+            <p className="leading-relaxed text-slate-600">{chatStatus.detail}</p>
 
             <div className="flex items-center justify-between gap-2">
               <dt className="text-slate-500">24h Window</dt>
