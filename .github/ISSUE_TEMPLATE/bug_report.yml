@@ -1,0 +1,44 @@
+name: Something is not working
+description: Report a bug or a setup step that failed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. **Remove API keys, passcodes, webhook secrets, phone numbers and customer messages** from text and screenshots.
+        The README has a [list of common problems](https://github.com/cloud8877-source/wa-zernio-pi-crm#if-something-does-not-work).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      placeholder: |
+        1. Open Setup
+        2. Click ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where is the app running?
+      options:
+        - On my computer (npm run dev)
+        - On Cloudflare
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Run `git rev-parse --short HEAD` in the project folder.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message
+      description: Check it for keys and phone numbers first.
+      render: text

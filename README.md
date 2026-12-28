@@ -1,5 +1,9 @@
 # WhatsApp AI Auto-Reply & CRM (`wa-zernio-pi-crm`)
 
+[![CI](https://github.com/cloud8877-source/wa-zernio-pi-crm/actions/workflows/ci.yml/badge.svg)](https://github.com/cloud8877-source/wa-zernio-pi-crm/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/cloud8877-source/wa-zernio-pi-crm)](https://github.com/cloud8877-source/wa-zernio-pi-crm/releases)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Your own WhatsApp AI auto-reply, running on your own Cloudflare account.**
 
 Open-source WhatsApp Business inbox, CRM pipeline, knowledge base, and safe reply sandbox built on **Cloudflare Workers**, **Zernio**, and the **Pi SDK**.
@@ -220,6 +224,15 @@ Tools marked **Full** need Full access.
 
 ## Upgrading
 
+Read the [changelog](CHANGELOG.md) first, then run this in your project folder:
+
+```bash
+git pull
+npm ci --ignore-scripts
+npm run db:migrate:remote
+npm run deploy
+```
+
 ### Assistant tokens
 
 Tokens created before access levels were added no longer work. Create a new one in **`/settings?tab=security`** and update your assistant's settings.
@@ -238,6 +251,16 @@ Copy your D1 and KV IDs from your old `wrangler.jsonc` into `cloudflare.config.t
 
 ---
 
+## Help and Contributing
+
+- **Something is not working, or you have an idea?** [Open an issue](https://github.com/cloud8877-source/wa-zernio-pi-crm/issues/new/choose). Leave out keys, phone numbers and customer messages.
+- **Want to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Found a security problem?** Report it privately. See [SECURITY.md](SECURITY.md).
+
+---
+
 ## License
 
-Released under the [MIT License](./LICENSE).
+Released under the [MIT License](LICENSE). Made by [Ozvyo Labs](https://ozvyo.com).
+
+This is an independent project. It is not made or endorsed by WhatsApp, Meta, Zernio or Cloudflare.
