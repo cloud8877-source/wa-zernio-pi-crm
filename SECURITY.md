@@ -14,7 +14,7 @@ Fixes go into the latest release and the `main` branch. Older versions are not p
 
 ## If you run this app
 
-You host your own copy, so your keys and customer chats stay in your own accounts.
+You host your own copy, and it stores your keys and customer chats in your own Cloudflare account. Messages also pass through Meta, Zernio and the AI provider you choose.
 
 - Use a long, unique `ADMIN_PASSCODE`. It signs you in and encrypts your saved keys.
 - If a provider key or webhook secret leaks, replace it at the provider, then save the new one in the app.
