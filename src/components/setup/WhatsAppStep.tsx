@@ -11,6 +11,7 @@ import {
 } from "../../server/functions/app";
 import type { ZernioAccount, ZernioWebhookHealth } from "../../server/zernio/client";
 import { PauseButton } from "../PauseButton";
+import { ZernioKeyAccess } from "../ZernioAccess";
 import type { StepProps } from "./types";
 import {
   Disclosure,
@@ -123,7 +124,7 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
             type="password"
             value={keyInput}
             onChange={(event) => setKeyInput(event.target.value)}
-            placeholder={hasKey ? "Saved. Paste a new key to replace it." : "zrn_..."}
+            placeholder={hasKey ? "Saved. Paste a new key to replace it." : "sk_... or zrk_..."}
             autoComplete="off"
             spellCheck={false}
             className={FIELD}
@@ -138,6 +139,7 @@ export function WhatsAppStep({ overview, hub, loadedAt, refresh }: StepProps) {
           </button>
         </div>
         <p className={HINT}>The key is encrypted before it is saved. Never paste it into a chat.</p>
+        <ZernioKeyAccess />
         {load.error && <Notice tone="error">{load.error}</Notice>}
       </div>
 

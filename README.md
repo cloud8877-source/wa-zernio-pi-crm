@@ -131,7 +131,7 @@ Sign in and open **`/setup`**. Guided setup has six steps, and you can stop and 
 1. **Try a demo.** See a scripted sample chat. This step is optional.
 2. **Add your business facts.** Answer questions about your hours, services and prices, booking and policies. Check the text before you save it.
 3. **Choose your AI.** Pick a provider, save its key, and get a test answer. The label under the answer says whether your selected model wrote it. A simulated answer means your model is not working yet.
-4. **Connect WhatsApp.** Save your Zernio API key, choose your number, and connect it. Replies stay **Off**, and new messages still arrive in Chats.
+4. **Connect WhatsApp.** In Zernio, create an API key with read and write permission and the **Accounts**, **Messages** and **Webhooks** areas on. Save the key, choose your number, and connect it. Replies stay **Off**, and new messages still arrive in Chats.
 5. **Test on your phone.** Add your own number with `+` and the country code, such as `+60 12-345 6789`, and turn on **Test**. Only exact matches on the list get a reply. Ask a question from your facts, then ask for a person. A real reply from your selected model is what verifies your AI. If you later change the model, its key, or the connection, test again.
 6. **Review and go live.** Check the number, the last test and anything still missing, then confirm. The app blocks Live until Zernio confirms the connection and your selected model has answered a real test message. The AI now answers every customer who messages that number.
 

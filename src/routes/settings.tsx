@@ -26,6 +26,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useState
 import { McpAccessPanel } from "../components/McpAccessPanel";
 import { FactList } from "../components/setup/ui";
 import { getTestPhonesProblem, TestPhoneEditor } from "../components/TestPhoneEditor";
+import { ZernioKeyAccess, ZernioWebhookAccess } from "../components/ZernioAccess";
 import {
   AI_PROVIDERS,
   decodeModel,
@@ -763,7 +764,7 @@ function SettingsHubContent({
                     type={showZernioKey ? "text" : "password"}
                     value={zernioKeyInput}
                     onChange={(e) => setZernioKeyInput(e.target.value)}
-                    placeholder="Paste Zernio API key (e.g. zrn_live_...)"
+                    placeholder="Paste Zernio API key (sk_... or zrk_...)"
                     autoComplete="off"
                     spellCheck={false}
                     className="h-9 w-full rounded-xl border border-slate-200 bg-white py-1.5 pr-10 pl-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#00a884]"
@@ -819,6 +820,8 @@ function SettingsHubContent({
                   </button>
                 </div>
               </div>
+
+              <ZernioKeyAccess />
 
               {zernioKeyFeedback && (
                 <div
@@ -1162,6 +1165,8 @@ function SettingsHubContent({
                 <span>{savingWebhookFields ? "Saving…" : "Save URL & Secret"}</span>
               </button>
             </div>
+
+            <ZernioWebhookAccess />
 
             {webhookStatusBanner && (
               <div
