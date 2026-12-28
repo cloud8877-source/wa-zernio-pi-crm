@@ -12,11 +12,50 @@ Open-source WhatsApp Business inbox, CRM pipeline, knowledge base, and safe repl
 2. [Deploy to Cloudflare](#2-deploy-to-cloudflare).
 3. [Connect WhatsApp and go live](#3-connect-whatsapp-and-go-live): **Off**, then **Test**, then **Live**.
 
+**Not technical?** [Let your AI set it up](#let-your-ai-set-it-up): copy one prompt and paste it.
+
 A new install starts with AI replies **Off**. Only the final review in guided setup turns on **Live**.
 
 ![Guided setup in the app](docs/demo.png)
 
 [Watch the short demo](docs/demo.mp4)
+
+---
+
+## Let Your AI Set It Up
+
+Paste this prompt into an AI assistant that can run commands on your computer, such as Claude Code, Codex or Cursor. A normal chat window can't do this.
+
+You need a [Cloudflare account](https://dash.cloudflare.com/sign-up). Read [What It Costs](#what-it-costs) first. The AI asks before it creates anything.
+
+```text
+Help me put this app on my own Cloudflare account:
+https://github.com/cloud8877-source/wa-zernio-pi-crm
+
+I may not be technical. Use plain words, do one step at a time, and tell me exactly what to click when you need me.
+
+Rules:
+- Follow the README in that repo. Use its commands and don't guess missing values.
+- Before you create or deploy anything, tell me which Cloudflare account you will use, what you will create and what may cost money. Then wait for my yes.
+- Never delete, overwrite or reuse anything already in my Cloudflare account. If a name is taken, stop and ask me.
+- Never ask me to paste a password or API key into this chat, and never show one here.
+- Never turn on Live replies.
+- If a step fails, stop, show me the error with any secrets removed, and explain it.
+
+Steps:
+1. Check that I have Git and Node.js 22.19 or later. If not, help me install them from their official websites.
+2. Clone the repo, read README.md, and run: npm ci --ignore-scripts
+3. Run: npx cf auth login. I will sign in using my browser. Then run npx cf auth whoami to confirm the account. If I have more than one, ask me which to use.
+4. After my yes, create the resources listed under "Deploy to Cloudflare". Put the new D1 and KV IDs in cloudflare.config.ts, then run: npm run db:migrate:remote
+5. Ask me for my workers.dev subdomain. It is in the Cloudflare dashboard under Workers & Pages.
+6. Create .env.deploy.json as the README shows. Generate a long random ADMIN_PASSCODE straight into the file without showing it here. Tell me where the file is, and wait until I have saved the passcode in my password manager.
+7. Run the deploy command with --dry-run first. If it passes, run the real deploy.
+8. Open the app's address and check that the sign-in page loads. Ask me to sign in and confirm it says "AI replies: Off".
+9. When I confirm I can sign in, delete .env.deploy.json.
+10. Give me the app's address and send me to its Setup page. I will add my business facts, AI key and WhatsApp number there myself.
+```
+
+When it finishes, replies are still **Off**. Continue with [Connect WhatsApp and go live](#3-connect-whatsapp-and-go-live). Prefer to do it by hand? Follow [Deploy to Cloudflare](#2-deploy-to-cloudflare).
 
 ---
 
