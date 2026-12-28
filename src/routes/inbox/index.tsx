@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ReplyStatusBadge } from "../../components/ReplyStatusBadge";
+import { useLiveRefresh } from "../../components/useLiveRefresh";
 import { parseTestPhones } from "../../lib/phone";
 import { getChatReplyStatus, getReplyStatus, UNKNOWN_REPLY_STATUS } from "../../lib/reply-status";
 import {
@@ -85,6 +86,7 @@ export const Route = createFileRoute("/inbox/")({
   loader: async ({ context }) => {
     if (!context.authenticated) {
       return {
+        version: null,
         conversations: [] as EnrichedConversationRow[],
         replyStatus: null,
         testPhones: [] as string[],
@@ -93,12 +95,15 @@ export const Route = createFileRoute("/inbox/")({
     try {
       const overview = await getDashboardOverviewFn();
       return {
+        version: overview.inboxVersion,
         conversations: overview.conversations,
         replyStatus: getReplyStatus(overview),
         testPhones: parseTestPhones(overview.profile.testPhonesJson),
       };
     } catch {
       return {
+        // Matches no stored state, so the next check loads the list again.
+        version: "",
         conversations: [] as EnrichedConversationRow[],
         replyStatus: null,
         testPhones: [] as string[],
@@ -109,7 +114,8 @@ export const Route = createFileRoute("/inbox/")({
 });
 
 function InboxPage() {
-  const { conversations, replyStatus, testPhones } = Route.useLoaderData();
+  const { version, conversations, replyStatus, testPhones } = Route.useLoaderData();
+  useLiveRefresh(version);
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [query, setQuery] = useState("");
 

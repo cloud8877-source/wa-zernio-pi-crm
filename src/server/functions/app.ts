@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import {
   type AgentProfile,
   ensureDefaultAgentProfile,
@@ -29,6 +29,7 @@ import {
   searchKbChunksD1,
   upsertKbDocument,
 } from "../kb/ingest";
+import { readInboxVersion, readThreadMessages } from "../inbox";
 import type { AgentReplyDraft } from "../pi/whatsapp-format";
 import {
   type CredentialsStatusSnapshot,
@@ -100,9 +101,13 @@ export interface DashboardOverview {
   profile: AgentProfile;
   globalPaused: boolean;
   setup: SetupReadinessSummary;
+  /** Stamp of the chat list, read before the list itself. See `readInboxVersion`. */
+  inboxVersion: string;
 }
 
 export interface ConversationThread {
+  /** Stamp of this chat, read before the chat itself. See `readInboxVersion`. */
+  version: string;
   conversation: ConversationRow;
   contact: ContactRow | null;
   messages: MessageRow[];
@@ -174,6 +179,7 @@ export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
     const request = getRequest();
     await requireAdminRequest(request, env);
     const db = getDb(env.DB);
+    const inboxVersion = await readInboxVersion(env.DB);
 
     const [
       conversations,
@@ -241,9 +247,18 @@ export const getDashboardOverviewFn = createServerFn({ method: "GET" }).handler(
       profile,
       globalPaused: globalPausedRaw === "true",
       setup,
+      inboxVersion,
     };
   },
 );
+
+/** Asked every few seconds by open chat pages, so it must stay cheap. */
+export const getInboxVersionFn = createServerFn({ method: "GET" })
+  .validator((input: { conversationId?: string }) => input)
+  .handler(async ({ data }): Promise<string> => {
+    await requireAdminRequest(getRequest(), env);
+    return readInboxVersion(env.DB, data.conversationId);
+  });
 
 export const getConversationThreadFn = createServerFn({ method: "GET" })
   .validator((conversationId: string) => conversationId)
@@ -251,6 +266,7 @@ export const getConversationThreadFn = createServerFn({ method: "GET" })
     await requireAdminRequest(getRequest(), env);
     const db = getDb(env.DB);
 
+    const version = await readInboxVersion(env.DB, conversationId);
     const conversation = await db.query.conversations.findFirst({
       where: eq(schema.conversations.id, conversationId),
     });
@@ -260,15 +276,11 @@ export const getConversationThreadFn = createServerFn({ method: "GET" })
       db.query.contacts.findFirst({
         where: eq(schema.contacts.id, conversation.contactId),
       }),
-      db
-        .select()
-        .from(schema.messagesIndex)
-        .where(eq(schema.messagesIndex.conversationId, conversation.id))
-        .orderBy(asc(schema.messagesIndex.createdAt))
-        .limit(250),
+      readThreadMessages(env.DB, conversation.id),
     ]);
 
     return {
+      version,
       conversation,
       contact: contact ?? null,
       messages,

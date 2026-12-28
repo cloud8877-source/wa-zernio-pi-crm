@@ -21,10 +21,12 @@ import {
 import {
   type FormEvent,
   type KeyboardEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { ReplyStatusBadge } from "../../components/ReplyStatusBadge";
+import { useLiveRefresh } from "../../components/useLiveRefresh";
 import {
   renderWhatsAppText,
   WhatsAppBubblePreview,
@@ -46,6 +48,8 @@ import type {
 } from "../../server/pi/whatsapp-format";
 
 const META_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** How far from the newest message still counts as reading along. */
+const FOLLOW_DISTANCE_PX = 80;
 
 const AVATAR_TONES = [
   "bg-emerald-100 text-emerald-800",
@@ -176,6 +180,17 @@ function ConversationThreadPage() {
   } | null>(null);
 
   const formRef = useRef<HTMLFormElement>(null);
+  const canvasRef = useRef<HTMLElement>(null);
+  const following = useRef(true);
+
+  useLiveRefresh(thread?.version ?? null, thread?.conversation.id);
+
+  const showNewest = () => {
+    const canvas = canvasRef.current;
+    if (canvas && following.current) canvas.scrollTop = canvas.scrollHeight;
+  };
+  // Opens a chat at its newest message and follows new ones, unless the person scrolled up to read.
+  useLayoutEffect(showNewest, [thread?.messages.at(-1)?.id]);
 
   if (!thread) {
     return (
@@ -276,6 +291,7 @@ function ConversationThreadPage() {
       } else {
         setTemplateParamsText("");
       }
+      following.current = true;
       setFeedback({
         ...describeSentReply(res),
         warnings: res.warnings,
@@ -392,7 +408,13 @@ function ConversationThreadPage() {
 
         {/* Scrollable WhatsApp Messages Canvas */}
         <section
+          ref={canvasRef}
           aria-label="Conversation messages"
+          onScroll={(event) => {
+            const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+            following.current = scrollHeight - scrollTop - clientHeight < FOLLOW_DISTANCE_PX;
+          }}
+          onLoadCapture={showNewest}
           className="wa-chat-canvas min-h-[320px] flex-1 space-y-3 overflow-y-auto bg-[#efeae2] p-4 lg:min-h-0"
         >
           {messages.length === 0 ? (

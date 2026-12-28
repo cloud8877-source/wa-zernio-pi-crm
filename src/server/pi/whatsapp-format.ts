@@ -252,6 +252,21 @@ function splitWhatsAppText(text: string, maxLen = MAX_TEXT_CHARS): string[] {
   return chunks;
 }
 
+/**
+ * Splits a body that is too long for an interactive message: `lead` is sent first as text, and
+ * `body`, the closing paragraph where there is one, carries the buttons.
+ */
+function splitLongBody(text: string): { lead: string; body: string } {
+  const full = text.trim();
+  if (full.length <= MAX_BODY_CHARS) return { lead: "", body: full };
+  const closing = full.slice(full.lastIndexOf("\n\n") + 2);
+  const body =
+    full.includes("\n\n") && closing.length <= MAX_BODY_CHARS
+      ? closing
+      : (splitWhatsAppText(full, MAX_BODY_CHARS).at(-1) ?? "");
+  return { lead: full.slice(0, full.length - body.length).trimEnd(), body };
+}
+
 function makePreview(text: string): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   return singleLine.length > 160 ? `${singleLine.slice(0, 159)}…` : singleLine;
@@ -392,6 +407,39 @@ export function compileWhatsAppPayloads(
       warnings,
       windowClosed,
     };
+  }
+
+  if (draft.mode === "buttons" || draft.mode === "list") {
+    const choices =
+      draft.mode === "buttons" ? draft.buttons : draft.sections.flatMap((section) => section.rows);
+    if (choices.length === 0) {
+      const sent = compileWhatsAppPayloads(
+        accountId,
+        { mode: "text", text: draft.body },
+        lastInboundAt,
+        now,
+      );
+      return { ...sent, warnings: [...sent.warnings, "No choices were given, so this was sent as text."] };
+    }
+
+    const { lead, body } = splitLongBody(sanitizeToWhatsAppText(draft.body));
+    if (lead) {
+      const first = compileWhatsAppPayloads(
+        accountId,
+        { mode: "text", text: lead },
+        lastInboundAt,
+        now,
+      );
+      const last = compileWhatsAppPayloads(accountId, { ...draft, body }, lastInboundAt, now);
+      return {
+        payloads: [...first.payloads, ...last.payloads],
+        warnings: [
+          ...last.warnings,
+          `Body exceeded ${MAX_BODY_CHARS} chars, so most of it was sent first as text.`,
+        ],
+        windowClosed,
+      };
+    }
   }
 
   if (draft.mode === "buttons") {

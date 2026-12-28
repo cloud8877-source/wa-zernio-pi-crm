@@ -78,6 +78,57 @@ describe("compileWhatsAppPayloads", () => {
     expect(interactive.action.sections[0].rows).toHaveLength(4);
   });
 
+  it("sends a long answer in full before its buttons or list", () => {
+    const answer = Array.from({ length: 30 }, (_, i) => `${i + 1}. A line about what is included.`).join("\n");
+    const question = "Which one would you like to hear about?";
+    const body = `${answer}\n\n${question}`;
+    expect(body.length).toBeGreaterThan(1024);
+    const row = { id: "care", title: "Care Plan" };
+
+    const buttons = compileWhatsAppPayloads(
+      "acc_1",
+      { mode: "buttons", body, buttons: [row] },
+      RECENT_INBOUND,
+      NOW,
+    );
+    expect(buttons.payloads.map((p) => [p.messageType, p.body.message])).toEqual([
+      ["text", answer],
+      ["buttons", question],
+    ]);
+
+    const list = compileWhatsAppPayloads(
+      "acc_1",
+      { mode: "list", body, buttonText: "Plans", sections: [{ rows: [row] }] },
+      RECENT_INBOUND,
+      NOW,
+    );
+    expect(list.payloads.map((p) => p.messageType)).toEqual(["text", "list"]);
+    expect(list.payloads[0].body.message).toBe(answer);
+    expect(list.payloads[1].body.interactive).toMatchObject({ body: { text: question } });
+  });
+
+  it("loses no words when a long answer is one unbroken paragraph", () => {
+    const body = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+    const { payloads } = compileWhatsAppPayloads(
+      "acc_1",
+      { mode: "buttons", body, buttons: [{ id: "ok", title: "OK" }] },
+      RECENT_INBOUND,
+      NOW,
+    );
+    expect(payloads.map((p) => p.body.message).join(" ")).toBe(body);
+    expect((payloads.at(-1)?.body.message as string).length).toBeLessThanOrEqual(1024);
+  });
+
+  it("sends buttons or a list without choices as plain text", () => {
+    for (const draft of [
+      { mode: "buttons" as const, body: "Hello!", buttons: [] },
+      { mode: "list" as const, body: "Hello!", buttonText: "Pick", sections: [{ rows: [] }] },
+    ]) {
+      const { payloads } = compileWhatsAppPayloads("acc_1", draft, RECENT_INBOUND, NOW);
+      expect(payloads.map((p) => p.body)).toEqual([{ accountId: "acc_1", message: "Hello!" }]);
+    }
+  });
+
   it("truncates button titles >20 chars and list row titles >24 chars with warnings", () => {
     const btnRes = compileWhatsAppPayloads(
       "acc_1",

@@ -6,6 +6,9 @@ Changes that matter to people using the app. Versions follow [Semantic Versionin
 
 - Assistant access now starts with Claude Desktop, which needs no terminal.
 - The README has a prompt that lets an AI put the app on Cloudflare for you.
+- WhatsApp Chats and an open chat show new messages within a few seconds, without a refresh. A chat opens at its newest message.
+- A chat with more than 250 messages now shows the newest ones. It used to show the oldest.
+- The AI offers tap buttons or a list whenever there is a clear next step. A long answer is sent in full first, with the buttons below it.
 
 ## 0.1.0 - 2026-12-28
 

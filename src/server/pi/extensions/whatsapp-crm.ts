@@ -133,6 +133,12 @@ export interface LiveTurnPort {
   noteEscalation(scope: TurnExecutionScope, reason: string): void;
 }
 
+/** Added after the business's own instructions, for every model and every prompt. */
+export const REPLY_GUIDELINES = [
+  "Guidelines: use compose_whatsapp_reply to deliver your final answer in WhatsApp-native formatting (short paragraphs, never Markdown tables). Call kb_search for factual/pricing/policy questions, crm_update_lead when lead details are shared, and crm_escalate_to_human when a human agent or billing/refund resolution is requested.",
+  "Give the customer something to tap. Whenever you can name likely next steps or answers, such as a plan to hear more about, a type of service, booking a call or talking to a person, send the whole reply in one compose_whatsapp_reply call with mode='buttons', the answer in body, and 1 to 3 buttons. For 4 to 10 choices use mode='list'. This applies to greetings and to long answers too. Write each button as the customer's own short reply, at most 20 characters, in the customer's language, and offer only what the business really provides. Use mode='text' only when nothing useful can be tapped, for example when you need a name, an address or a date.",
+].join("\n\n");
+
 export function buildWhatsAppCrmExtension(env: Env, live: LiveTurnPort): Extension {
   const currentScope = (): TurnExecutionScope | undefined => {
     const stored = turnScopeStorage.getStore();
@@ -426,7 +432,7 @@ export function buildWhatsAppCrmExtension(env: Env, live: LiveTurnPort): Extensi
   const composeReplyTool = defineTool({
     name: "compose_whatsapp_reply",
     description:
-      "Compile and send a WhatsApp-formatted reply (text, media, buttons, list, cta_url, or template).",
+      "Compile and send a WhatsApp-formatted reply. Prefer mode='buttons' (1-3 choices) or mode='list' (4-10 choices) whenever the customer has a likely next step; also text, media, cta_url, or template.",
     parameters: obj({
       mode: oneOf(["text", "media", "buttons", "list", "cta_url", "template"] as const, {
         description: "WhatsApp message layout mode",
@@ -614,7 +620,7 @@ export function buildWhatsAppCrmExtension(env: Env, live: LiveTurnPort): Extensi
         return [
           prompt ||
             "You handle inbound WhatsApp inquiries politely, concisely, and accurately.",
-          "Guidelines: use compose_whatsapp_reply to deliver your final answer in WhatsApp-native formatting (prefer short paragraphs, reply buttons, or interactive lists over Markdown tables). Call kb_search for factual/pricing/policy questions, crm_update_lead when lead details are shared, and crm_escalate_to_human when a human agent or billing/refund resolution is requested.",
+          REPLY_GUIDELINES,
         ].join("\n\n");
       }),
     ],
