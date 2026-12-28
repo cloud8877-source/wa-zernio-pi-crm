@@ -24,7 +24,13 @@ A new install starts with AI replies **Off**. Only the final review in guided se
 
 ## Let Your AI Set It Up
 
-Paste this prompt into an AI assistant that can run commands on your computer, such as Claude Code, Codex or Cursor. A normal chat window can't do this.
+**Easiest: [Claude Desktop](https://claude.com/download), with no terminal.** You need a paid Claude plan for this part.
+
+1. Open Claude Desktop and choose the **Code** tab.
+2. Choose **Local**, then **Open folder…**, and pick a new, empty folder.
+3. Paste the prompt below and send it. Read each request before you approve it.
+
+Claude Code, Codex and Cursor work too. A normal chat can't do this, because it can't run commands on your computer.
 
 You need a [Cloudflare account](https://dash.cloudflare.com/sign-up). Read [What It Costs](#what-it-costs) first. The AI asks before it creates anything.
 
@@ -197,11 +203,18 @@ Use **Pause** at the top of any page to turn off every AI reply. Changing the AI
 
 ### Optional: Let an AI Assistant Help (MCP)
 
-You can finish setup without one. An assistant can help you write your business facts, preview replies, and set up Test mode. Its MCP client must support remote servers with a custom `Authorization: Bearer` header. The app has example settings for Claude Code, Codex, and Cursor.
+You can finish setup without one. An assistant can help you write your business facts, preview replies, and set up Test mode. **Claude Desktop** is the easiest choice and needs no terminal. Custom connectors work on every Claude plan, and the free plan allows one.
 
-1. Open **`/settings?tab=security`** and choose what the assistant may do.
-2. Create a token. It is shown once.
-3. Copy the settings for your client, then the message to give it, from the same page. The server address is `https://<your-app>/mcp`.
+1. Put the app online first. Claude can't reach a copy on your computer.
+2. In the app, open **`/settings?tab=security`**, choose what the assistant may do, and create a token. It is shown once.
+3. Open [Claude's connectors page](https://claude.ai/customize/connectors) and click **Add**, then **Add custom connector**.
+4. Paste your server address, `https://<your-app>/mcp`. If it asks for a name, enter `whatsapp-ai-reply`. Click **Continue**.
+5. Under **Sign-in method**, choose **API key** and paste the token. Under **Send as**, choose **Authorization: Bearer**. Click **Add**.
+6. In a new Claude Desktop chat, click **+**, open **Connectors** and turn it on. Then paste the message from the app's **Connect your assistant** section.
+
+If you replace the token later, remove the connector in Claude and add it again. On a Team or Enterprise plan, an owner adds the connector.
+
+**Claude Code, Codex, Cursor or another client:** the same page in the app has settings to copy. The client must support remote servers with a custom `Authorization: Bearer` header.
 
 | Access | What it allows |
 | --- | --- |

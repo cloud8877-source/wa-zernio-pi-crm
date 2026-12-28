@@ -13,6 +13,7 @@ import {
   revokeMcpTokenFn,
   type SettingsHubData,
 } from "../server/functions/app";
+import { ClaudeDesktopSteps } from "./ClaudeDesktopSteps";
 import {
   Disclosure,
   HINT,
@@ -23,6 +24,11 @@ import {
   useAction,
 } from "./setup/ui";
 
+const CLIENT_CHOICES = [
+  { id: "claude-desktop" as const, label: "Claude Desktop (easiest)" },
+  ...MCP_CLIENT_GUIDES,
+];
+
 /** The one place to give an AI assistant access, and to change or remove it. */
 export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
   const router = useRouter();
@@ -32,13 +38,16 @@ export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
   const [fullConfirmed, setFullConfirmed] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [token, setToken] = useState<string | null>(null);
-  const [clientId, setClientId] = useState<McpClientGuide["id"]>("claude-code");
+  const [clientId, setClientId] = useState<McpClientGuide["id"] | "claude-desktop">(
+    "claude-desktop",
+  );
   const [message, setMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const { busy, error, run } = useAction();
 
-  const client = MCP_CLIENT_GUIDES.find((guide) => guide.id === clientId) ?? MCP_CLIENT_GUIDES[0];
-  const snippet = client.getSnippet(mcpUrl, token);
+  // Claude Desktop has no snippet: it takes the address and token in its own form.
+  const client = MCP_CLIENT_GUIDES.find((guide) => guide.id === clientId);
+  const snippet = client?.getSnippet(mcpUrl, token) ?? "";
 
   async function copy(id: string, value: string) {
     try {
@@ -268,22 +277,15 @@ export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
 
       {configured && (
         <Disclosure summary="Connect your assistant">
-          <p className={HINT}>
-            Your assistant must support a remote MCP server with a custom Authorization header.
-            These examples follow each app&apos;s settings format, which may change.
-          </p>
-          <p>
-            Server address: <code className="font-mono text-xs break-all">{mcpUrl}</code>
-          </p>
           <div role="group" aria-label="Assistant" className="flex flex-wrap gap-1.5">
-            {MCP_CLIENT_GUIDES.map((guide) => (
+            {CLIENT_CHOICES.map((guide) => (
               <button
                 key={guide.id}
                 type="button"
-                aria-pressed={guide.id === client.id}
+                aria-pressed={guide.id === clientId}
                 onClick={() => setClientId(guide.id)}
                 className={`min-h-9 rounded-lg px-3 text-xs font-semibold ${
-                  guide.id === client.id
+                  guide.id === clientId
                     ? "bg-[#075e54] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
@@ -292,17 +294,29 @@ export function McpAccessPanel({ hub }: { hub: SettingsHubData }) {
               </button>
             ))}
           </div>
-          <p>{client.helper}</p>
-          <pre className="overflow-x-auto rounded-lg bg-[#0b1f1c] p-3 font-mono text-xs leading-relaxed text-emerald-100">
-            <code>{snippet}</code>
-          </pre>
-          <button
-            type="button"
-            onClick={() => void copy("snippet", snippet)}
-            className={SECONDARY_BUTTON}
-          >
-            {copyLabel("snippet", "Copy settings")}
-          </button>
+          {client ? (
+            <>
+              <p>{client.helper}</p>
+              <pre className="overflow-x-auto rounded-lg bg-[#0b1f1c] p-3 font-mono text-xs leading-relaxed text-emerald-100">
+                <code>{snippet}</code>
+              </pre>
+              <button
+                type="button"
+                onClick={() => void copy("snippet", snippet)}
+                className={SECONDARY_BUTTON}
+              >
+                {copyLabel("snippet", "Copy settings")}
+              </button>
+            </>
+          ) : (
+            <ClaudeDesktopSteps
+              mcpUrl={mcpUrl}
+              token={token}
+              onCopy={(id, value) => void copy(id, value)}
+              copyLabel={copyLabel}
+            />
+          )}
+          <p className={HINT}>These steps follow each app&apos;s current settings, which may change.</p>
           <p className="pt-2 font-semibold text-slate-900">Then give it this message:</p>
           <pre className="rounded-lg border border-slate-200 bg-slate-50 p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap text-slate-800">
             {ASSISTANT_PROMPT}

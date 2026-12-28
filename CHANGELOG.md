@@ -2,6 +2,11 @@
 
 Changes that matter to people using the app. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may need setup changes; see [Upgrading](README.md#upgrading).
 
+## Unreleased
+
+- Assistant access now starts with Claude Desktop, which needs no terminal.
+- The README has a prompt that lets an AI put the app on Cloudflare for you.
+
 ## 0.1.0 - 2026-12-28
 
 First tagged release.

@@ -140,6 +140,14 @@ describe("handleMcpRequest", () => {
     expect((await preflight("https://evil.example")).status).toBe(403);
   });
 
+  it("accepts Claude's own site, but only with a token", async () => {
+    const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    const Origin = "https://claude.ai";
+    expect((await send(list, { Origin })).status).toBe(200);
+    expect((await send(list, { Origin, Authorization: "Bearer wrong" })).status).toBe(401);
+    expect((await send(list, { Origin: "https://claude.ai.evil.example" })).status).toBe(403);
+  });
+
   it("initializes and lists exactly the 14 tools", async () => {
     const init = await rpc("initialize", {
       protocolVersion: "2025-06-18",

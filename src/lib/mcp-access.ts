@@ -34,6 +34,9 @@ export const SCOPE_DETAILS: Record<
   },
 };
 
+/** The setup message refers to the tools by this name. */
+export const MCP_SERVER_NAME = "whatsapp-ai-reply";
+
 const TOKEN_PLACEHOLDER = "<YOUR_ACCESS_TOKEN>";
 
 export interface McpClientGuide {

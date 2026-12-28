@@ -82,8 +82,9 @@ export async function handleMcpRequest(
   }
   const handler = createMcpHandler(() => createWaCrmMcpServer(env, origin, scope ?? "setup"), {
     route: pathname,
-    // Other websites stay blocked.
-    allowedOriginHostnames: ["localhost", "127.0.0.1", "[::1]", hostname],
+    // Claude Desktop connects from Anthropic's servers and may name its own site. A token is still
+    // required, and other websites stay blocked.
+    allowedOriginHostnames: ["localhost", "127.0.0.1", "[::1]", hostname, "claude.ai", "claude.com"],
     onerror: (error) => console.error("MCP request failed:", error),
   });
   return handler(request, env, ctx);

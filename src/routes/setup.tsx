@@ -225,8 +225,8 @@ function SetupStart({ overview }: { overview: DashboardOverview & { aiConfigured
         </Disclosure>
         <Disclosure summary="Optional: let an AI assistant help">
           <p>
-            Claude Code, Codex and Cursor can help with your facts and test replies. You don&apos;t
-            need one to finish setup.{" "}
+            Claude Desktop can help with your facts and test replies, with no terminal. Claude Code,
+            Codex and Cursor work too. You don&apos;t need one to finish setup.{" "}
             <Link to="/settings" search={{ tab: "security" }} className={TEXT_LINK}>
               Set up assistant access
             </Link>
